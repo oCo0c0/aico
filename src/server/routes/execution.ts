@@ -128,7 +128,16 @@ function finalizeRunResult(
         execution.completedAt = new Date().toISOString();
     }
     persistStore.upsert(toPersisted(execution));
-    broadcastFn({type: 'execution:complete', data: {executionId: execution.id, status: execution.status, workspacePath: execution.workspacePath}});
+    broadcastFn({
+        type: 'execution:complete',
+        data: {
+            executionId: execution.id,
+            status: execution.status,
+            workspacePath: execution.workspacePath,
+            // 通知正文用（桌面通知订阅 WS 终态事件）
+            planId: execution.planId,
+        },
+    });
 }
 
 /** 执行路由依赖的 service 集合 */
@@ -147,6 +156,17 @@ interface ExecutionRouteServices {
  */
 function makeExecutionOutputHandler(execution: StoredExecution) {
     return (data: string, meta?: Record<string, unknown>): void => {
+        // 上下文用量：不进日志，单独广播（前端指示器显示 已用/窗口）
+        if (meta?.type === 'usage') {
+            const usedTokens = Number(meta.usedTokens);
+            if (Number.isFinite(usedTokens) && usedTokens > 0) {
+                broadcast({
+                    type: 'execution:usage',
+                    data: {executionId: execution.id, usedTokens, contextWindow: Number(meta.contextWindow) || 0},
+                });
+            }
+            return;
+        }
         const {silent, text} = processToolOutput(data, meta);
         if (silent) return;
         execution.logs.push(text);

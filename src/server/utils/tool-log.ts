@@ -60,5 +60,9 @@ export function processToolOutput(data: string, meta?: Record<string, unknown>):
     if (meta?.type === 'thinking') {
         return {silent: false, text: JSON.stringify({type: 'thinking', content: truncate(data)})};
     }
+    // 上下文用量不是日志内容（调用方自行广播 execution:usage 之类的事件）
+    if (meta?.type === 'usage') {
+        return {silent: true, text: ''};
+    }
     return {silent: false, text: data};
 }

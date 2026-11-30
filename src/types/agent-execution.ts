@@ -85,4 +85,9 @@ export interface AgentExecution extends AgentExecutionSummary {
      * 由 coordinator 统一落日志，保证消息上屏时机=实际执行时机。
      */
     pendingReplies?: string[];
+    /**
+     * 最近一次模型响应的上下文用量（引擎报告的真实 usage，非字符估算）。
+     * 与 pi 压缩触发 / Claude 自动压缩同口径；usedTokens=0 或 contextWindow 未知时前端回落估算。
+     */
+    contextUsage?: {usedTokens: number; contextWindow: number; updatedAt: string};
 }

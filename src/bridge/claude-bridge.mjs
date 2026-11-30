@@ -42,6 +42,7 @@ import {join} from 'path';
 import os from 'os';
 import readline from 'readline';
 import crypto from 'crypto';
+import {classifyResultError, claudeContextWindow, isOverloaded, isRetryableError} from './retry-policy.mjs';
 
 // 轻量诊断日志开关：通过环境变量 BRIDGE_DEBUG_LOG 指定日志文件路径，未指定则关闭
 const DBG_FILE = process.env.BRIDGE_DEBUG_LOG || '';
@@ -238,7 +239,6 @@ function createCanUseTool(requestId, getSessionId) {
 // ═══════════════════════════════════════════════════════════════
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const isOverloaded = (msg) => /529|429|overloaded|访问量过大|使用上限|rate.?limit|too many requests/i.test(msg || '');
 
 /**
  * 活动查询表：requestId(string) → {abortController}。
@@ -266,6 +266,16 @@ async function runQueryOnce(prompt, options, requestId) {
         }
         if (msg.type === 'assistant') {
             const content = msg.message?.content;
+            // 上下文用量：每条 assistant 消息的 usage = 本轮送入模型的真实上下文大小
+            // （input + cache_read + cache_creation；与 Claude 自身自动压缩触发同口径）
+            const u = msg.message?.usage;
+            if (u && typeof u.input_tokens === 'number') {
+                notify('agent.usage', {
+                    sessionId,
+                    usedTokens: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
+                    contextWindow: claudeContextWindow(options?.model),
+                });
+            }
             if (Array.isArray(content)) {
                 for (const block of content) {
                     if (block.type === 'text' && block.text) {
@@ -318,7 +328,7 @@ async function runQueryOnce(prompt, options, requestId) {
                     // error_max_turns | no detail」——把正常的步数边界误报成故障。
                     return {status: 'max_turns', sessionId, numTurns: msg.num_turns};
                 }
-                return isOverloaded(classified.message)
+                return isRetryableError(classified.message)
                     ? {status: 'overloaded', error: classified.message}
                     : {status: 'error', error: classified.message};
             }
@@ -328,41 +338,7 @@ async function runQueryOnce(prompt, options, requestId) {
 }
 
 /**
- * 把 SDK 的 result 错误分类成人话。
- *
- * SDK 的 TerminalReason 明确区分「步数上限」与「上下文超长」：
- *   max_turns / budget_exhausted / prompt_too_long / blocking_limit …
- * `subtype` 则是 error_max_turns / error_max_budget_usd / error_during_execution 等。
- * 此前一律拼成 `SDK error: <subtype> | no detail`，用户完全无法据此行动。
- *
- * @param {object} msg - SDK 的 result 消息
- * @returns {{kind: 'max_turns'|'prompt_too_long'|'budget'|'other', message: string}}
- */
-export function classifyResultError(msg) {
-    const subtype = msg.subtype || '';
-    const terminal = msg.terminal_reason || '';
-    if (subtype === 'error_max_turns' || terminal === 'max_turns') {
-        return {kind: 'max_turns', message: `已达单轮步数上限（${msg.num_turns ?? '?'} 轮）`};
-    }
-    if (terminal === 'prompt_too_long' || terminal === 'blocking_limit') {
-        return {
-            kind: 'prompt_too_long',
-            message: '上下文过长（prompt too long）：可用 /compact 压缩后再继续，或新建会话',
-        };
-    }
-    if (subtype === 'error_max_budget_usd' || terminal === 'budget_exhausted') {
-        return {kind: 'budget', message: '已达本轮预算上限（max budget usd）'};
-    }
-    if (typeof msg.result === 'string' && msg.result.trim()) {
-        return {kind: 'other', message: msg.result};
-    }
-    const detail = msg.result == null ? 'no detail' : JSON.stringify(msg.result);
-    const suffix = terminal ? `（${terminal}）` : '';
-    return {kind: 'other', message: `SDK error: ${subtype || 'unknown'}${suffix} | ${detail}`};
-}
-
-/**
- * 发送限流重试通知，并按指数退避等待。
+ * 发送重试通知，并按指数退避等待。
  * @param {number} attempt - 当前重试序号（从 0 起）
  * @param {string} errorMsg - 触发重试的错误信息
  * @param {number} maxRetries - 最大重试次数
@@ -371,11 +347,14 @@ export function classifyResultError(msg) {
  */
 async function waitForRetry(attempt, errorMsg, maxRetries, notify, sessionId) {
     const wait = Math.min(2 ** attempt * 1000, 8000);
+    const reason = isOverloaded(errorMsg)
+        ? `模型限流(${errorMsg?.includes('429') ? '429' : '529'})`
+        : '网络连接中断';
     notify('agent.output', {
         sessionId,
-        content: `\n\n[模型限流(${errorMsg?.includes('429') ? '429' : '529'})，${Math.round(wait / 1000)}s 后重试 ${attempt + 1}/${maxRetries}...]\n\n`,
+        content: `\n\n[${reason}，${Math.round(wait / 1000)}s 后重试 ${attempt + 1}/${maxRetries}...]\n\n`,
     });
-    dbg('retry-rate-limit', {attempt: attempt + 1, wait, error: errorMsg});
+    dbg('retry', {attempt: attempt + 1, wait, error: errorMsg});
     await sleep(wait);
 }
 
@@ -487,7 +466,8 @@ async function handleExecute(msg) {
     }
 
     try {
-        // 529/429 限流指数退避重试：1s/2s/4s（封顶 8s），最多 3 次。
+        // 瞬时错误指数退避重试：1s/2s/4s（封顶 8s），最多 3 次。
+        // 覆盖 429/529 限流 + 网络抖动（连接掀断/超时/流中途结束），与 pi 侧重试策略对齐。
         const maxRetries = 3;
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
             try {
@@ -525,11 +505,11 @@ async function handleExecute(msg) {
                     return;
                 }
                 dbg('catch', {attempt, message: lastError});
-                if (isOverloaded(lastError) && attempt < maxRetries) {
+                if (isRetryableError(lastError) && attempt < maxRetries) {
                     await waitForRetry(attempt, lastError, maxRetries, notify, querySessionId);
                     continue;
                 }
-                const errorCode = isOverloaded(lastError) ? -32001 : -32000;
+                const errorCode = isRetryableError(lastError) ? -32001 : -32000;
                 emitJsonRpcError(msg.id, errorCode, lastError, {sessionId: querySessionId || ''});
                 return;
             }

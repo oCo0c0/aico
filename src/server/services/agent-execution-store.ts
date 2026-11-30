@@ -287,6 +287,16 @@ export class AgentExecutionStore {
         });
     }
 
+    /** 更新上下文用量（引擎报告的真实 usage；每次模型响应覆盖） */
+    async updateContextUsage(executionId: string, usedTokens: number, contextWindow: number): Promise<void> {
+        return this.enqueue(executionId, async () => {
+            const execution = await this.get(executionId);
+            if (!execution) return;
+            execution.contextUsage = {usedTokens, contextWindow, updatedAt: new Date().toISOString()};
+            await this.saveInternal(execution);
+        });
+    }
+
     /**
      * 更新整个执行记录（供 coordinator 等内部模块使用）。
      * 写操作会进入队列以保证并发安全。

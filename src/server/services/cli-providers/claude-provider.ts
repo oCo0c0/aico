@@ -641,6 +641,7 @@ async loadModelOptions(): Promise<CLIProviderModelOptions> {
             case 'agent.tool_use':
             case 'agent.tool_result':
             case 'agent.permission_required':
+            case 'agent.usage':
                 // 所有流式通知按 requestId / sessionId 归属
                 break;
             default:
@@ -691,6 +692,17 @@ async loadModelOptions(): Promise<CLIProviderModelOptions> {
                     title: params?.title,
                     displayName: params?.displayName,
                 });
+                break;
+
+            // 上下文用量（bridge 从 assistant.usage 换算）→ 透传给上层广播
+            case 'agent.usage':
+                if (typeof params?.usedTokens === 'number' && params.usedTokens > 0) {
+                    req.onOutput?.('', {
+                        type: 'usage',
+                        usedTokens: params.usedTokens,
+                        contextWindow: typeof params?.contextWindow === 'number' ? params.contextWindow : 0,
+                    });
+                }
                 break;
         }
     }

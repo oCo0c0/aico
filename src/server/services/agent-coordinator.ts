@@ -395,6 +395,20 @@ export class AgentCoordinator {
             // 结构化事件 → 写 store + 广播 rich events
             if (!meta) return;
 
+            // 上下文用量（引擎真实 usage）：持久化 + 广播，前端指示器直接显示 已用/窗口
+            if (meta.type === 'usage') {
+                const usedTokens = Number(meta.usedTokens);
+                const contextWindow = Number(meta.contextWindow) || 0;
+                if (Number.isFinite(usedTokens) && usedTokens > 0) {
+                    this.store.updateContextUsage(executionId, usedTokens, contextWindow).catch(() => undefined);
+                    broadcast({
+                        type: 'agent-execution:usage',
+                        data: {executionId, usedTokens, contextWindow},
+                    });
+                }
+                return;
+            }
+
             switch (meta.type) {
                 case 'thinking': {
                     // 8000：思考模型可能把最终汇总说在 reasoning 里（正文通道为空），
@@ -1198,13 +1212,17 @@ export class AgentCoordinator {
     }
 
     /**
-     * 广播 Agent 执行终态事件（供 AnalyticsService 消费，为技能沉淀提供素材）。
+     * 广播 Agent 执行终态事件（供 AnalyticsService 消费，为技能沉淀提供素材；
+     * 前端据此刻发桌面通知——事件源在服务端，不受页面可见性/轮询门控影响）。
      * workspacePath 从 store 反查，catch 分支也能取到。
      */
     private broadcastComplete(executionId: string, status: string): void {
         void this.store.get(executionId).then((execution) => {
             const workspacePath = execution?.workspacePath || this.config.workspacePath || process.cwd();
-            broadcast({type: 'agent-execution:complete', data: {executionId, status, workspacePath}});
+            broadcast({
+                type: 'agent-execution:complete',
+                data: {executionId, status, workspacePath, requirementTitle: execution?.requirementTitle},
+            });
         });
     }
 
