@@ -208,6 +208,74 @@ describe('PiProvider（RPC harness）', () => {
         expect(errors).toHaveLength(1);
     });
 
+    it('agent_end.willRetry=true（流中途断开等瞬时错误）→ 不收尾，等 pi 内置重试跑完再判定', async () => {
+        // 线上问题：pi 的 openai-completions 流被对端掐断 → stopReason=error
+        // 「Stream ended without finish_reason」→ pi 判定可重试，agent_end 带 willRetry:true
+        // 并在退避后自动续跑。此前 provider 把这个 agent_end 当最终结束：上报失败 + 退出码 1，
+        // pi 侧的重试被 kill 掉 —— 用户只能「再发一条消息」人工重试。
+        const {provider, getRpc} = makeProvider();
+        const outputs: string[] = [];
+        const errors: string[] = [];
+
+        const resultPromise = provider.run(
+            {prompt: '长任务', cwd: 'D:/ws/retry'},
+            {onOutput: (d) => outputs.push(d), onError: (e) => errors.push(e)},
+        );
+        await vi.waitFor(() => {
+            expect(getRpc()?.sent.some((c) => c.type === 'prompt')).toBe(true);
+        });
+        const rpc = getRpc()!;
+
+        // 第 1 轮：流中断，pi 宣布将重试
+        rpc.emit({type: 'agent_start'});
+        rpc.emit({type: 'message_end', message: {stopReason: 'error', errorMessage: 'Stream ended without finish_reason'}});
+        rpc.emit({type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 2000, errorMessage: 'Stream ended without finish_reason'});
+        rpc.emit({type: 'agent_end', messages: [], willRetry: true});
+
+        // 关键断言：此处 run 尚未结束（已等待超过数个事件循环，排除宏任务时序）
+        let settled = false;
+        void resultPromise.then(() => { settled = true; });
+        await new Promise((r) => setTimeout(r, 50));
+        expect(settled).toBe(false);
+        expect(errors).toHaveLength(0);
+        // 重试过程对用户可见（不是卡死）
+        expect(outputs.some((d) => d.includes('重试'))).toBe(true);
+
+        // 第 2 轮：重试成功
+        rpc.emit({type: 'auto_retry_end', success: true, attempt: 1});
+        rpc.emit({type: 'message_update', assistantMessageEvent: {type: 'text_delta', delta: '继续完成'}});
+        rpc.emit({type: 'message_end', message: {stopReason: 'endTurn'}});
+        rpc.emit({type: 'agent_end', messages: [], willRetry: false});
+
+        const result = await resultPromise;
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toContain('继续完成');
+        expect(result.stderr).toBeUndefined();
+        expect(errors).toHaveLength(0);
+    });
+
+    it('agent_end.willRetry=true 但重试耗尽（auto_retry_end success=false）→ exitCode 1', async () => {
+        const {provider, getRpc} = makeProvider();
+
+        const resultPromise = provider.run(
+            {prompt: 'x', cwd: 'D:/ws/exhaust'},
+            {onOutput: () => undefined},
+        );
+        await vi.waitFor(() => {
+            expect(getRpc()?.sent.some((c) => c.type === 'prompt')).toBe(true);
+        });
+        const rpc = getRpc()!;
+        rpc.emit({type: 'message_end', message: {stopReason: 'error', errorMessage: 'Stream ended without finish_reason'}});
+        rpc.emit({type: 'auto_retry_start', attempt: 3, maxAttempts: 3, delayMs: 8000, errorMessage: 'Stream ended without finish_reason'});
+        rpc.emit({type: 'agent_end', messages: [], willRetry: true});
+        rpc.emit({type: 'auto_retry_end', success: false, attempt: 3, finalError: 'Stream ended without finish_reason'});
+        rpc.emit({type: 'agent_end', messages: [], willRetry: false});
+        const result = await resultPromise;
+
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain('Stream ended without finish_reason');
+    });
+
     it('sessionId 无对应会话文件时降级开新会话并提示', async () => {
         const {provider, getRpc, getOpts} = makeProvider();
         const outputs: string[] = [];

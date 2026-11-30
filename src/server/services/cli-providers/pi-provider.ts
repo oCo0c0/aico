@@ -420,6 +420,12 @@ const TOOL_WATCHDOG_MS = 10 * 60 * 1000;
 const RUN_WATCHDOG_MS = 30 * 60 * 1000;
 /** abort 后等待 agent_end 的宽限期，超时直接收尾 */
 const ABORT_GRACE_MS = 8_000;
+/**
+ * pi 内置自动重试（settings.retry，默认开启 maxRetries=3、指数退避 2s/4s/8s，上限 60s）
+ * 期间的最长等待：退避 + 一次模型调用。超过此值仍未 agent_settled 视为重试卡死，
+ * 按当前错误收尾（不会比这更久——pi 自己会在这之后发 auto_retry_end + agent_end）。
+ */
+const RETRY_SETTLE_TIMEOUT_MS = 5 * 60 * 1000;
 
 /** 从工具 partialResult / result 中提取可展示文本（形状随工具而异，启发式提取） */
 function extractToolText(source: unknown): string {
@@ -636,6 +642,25 @@ export class PiProvider implements CLIProvider {
         let isAborted = false;
         // 模型调用错误（pi 契约：错误编码为 stopReason='error' 的消息，不抛出）
         let lastErrorMessage = '';
+        /**
+         * pi 内置自动重试进行中（agent_end.willRetry=true 到 agent_settled 之间）。
+         *
+         * 背景：模型流瞬时断开（如 openai-completions 的「Stream ended without finish_reason」，
+         * 上下文越长单次响应越久、中间层掀连接的概率越高）被 pi 归为可重试错误，
+         * 它会在 agent_end(willRetry:true) 后退避并自动续跑，直到 agent_settled 才真正结束。
+         * 此前这里把每个 agent_end 都当最终结束：上报失败 + 退出码 1，pi 侧的重试被 kill，
+         * 用户只能「再发一条消息」人工重试（线上反馈的「agent 突然中止」）。
+         */
+        let retryPending = false;
+        let retrySettleTimer: ReturnType<typeof setTimeout> | null = null;
+        const clearRetrySettleTimer = () => {
+            if (retrySettleTimer) {
+                clearTimeout(retrySettleTimer);
+                retrySettleTimer = null;
+            }
+        };
+        /** 模型上下文窗口（从 get_state 的 model.contextWindow 取；0 = 未知） */
+        let lastContextWindow = 0;
 
         // 输出缓冲（与旧实现同语义：delta 累积、关键边界批量发出）
         let textBuf = '';
@@ -672,13 +697,14 @@ export class PiProvider implements CLIProvider {
             }
         };
 
-        // 完成信号（agent_end / abort 双路径）
+        // 完成信号（agent_end / agent_settled / abort 多路径）
         let resolveCompletion!: () => void;
         const completion = new Promise<void>((resolve) => {
             resolveCompletion = resolve;
         });
         const finish = () => {
             clearAllWatchdogs();
+            clearRetrySettleTimer();
             resolveCompletion();
         };
 
@@ -781,20 +807,103 @@ export class PiProvider implements CLIProvider {
                 }
 
                 case 'message_end': {
-                    const finished = evt.message as { stopReason?: string; errorMessage?: string } | undefined;
+                    const finished = evt.message as {
+                        stopReason?: string;
+                        errorMessage?: string;
+                        role?: string;
+                        usage?: Record<string, number>;
+                    } | undefined;
                     if (finished?.stopReason === 'error' && finished.errorMessage) {
                         lastErrorMessage = finished.errorMessage;
+                    }
+                    // 上下文用量：模型返回的真实 usage（与 pi 自身压缩触发同口径：input+output+cacheRead+cacheWrite）
+                    if (finished?.role === 'assistant' && finished.usage && finished.stopReason !== 'error' && finished.stopReason !== 'aborted') {
+                        const u = finished.usage;
+                        const used = Number(u.totalTokens)
+                            || (Number(u.input) + Number(u.output) + Number(u.cacheRead) + Number(u.cacheWrite));
+                        if (used > 0) {
+                            options?.onOutput?.('', {type: 'usage', usedTokens: used, contextWindow: lastContextWindow});
+                        }
                     }
                     flushThinking();
                     flushBuffer();
                     break;
                 }
 
+                // === pi 内置自动重试（瞬时流错误自愈）===
+                case 'auto_retry_start': {
+                    flushThinking();
+                    flushBuffer();
+                    const attempt = Number(evt.attempt ?? 0);
+                    const max = Number(evt.maxAttempts ?? 0);
+                    const delaySec = Math.max(1, Math.round(Number(evt.delayMs ?? 0) / 1000));
+                    options?.onOutput?.(
+                        `\n[模型调用出错（${String(evt.errorMessage ?? lastErrorMessage ?? 'unknown')}），` +
+                        `${delaySec} 秒后自动重试 ${attempt}/${max}…]\n`,
+                    );
+                    break;
+                }
+                case 'auto_retry_end': {
+                    if (evt.success === true) {
+                        // 重试成功：上一轮的错误不再代表本次运行的结果
+                        lastErrorMessage = '';
+                        options?.onOutput?.('[自动重试成功，继续执行]\n');
+                    } else {
+                        lastErrorMessage = String(evt.finalError ?? lastErrorMessage ?? 'unknown');
+                        options?.onOutput?.(`[自动重试 ${String(evt.attempt ?? '')} 次后仍失败：${lastErrorMessage}]\n`);
+                    }
+                    break;
+                }
+
                 case 'agent_end':
                     flushThinking();
                     flushBuffer();
+                    if (evt.willRetry === true) {
+                        // pi 宣布将退避重试：不收尾，等后续轮次；只设一个克制的兜底计时器
+                        retryPending = true;
+                        clearRetrySettleTimer();
+                        retrySettleTimer = setTimeout(finish, RETRY_SETTLE_TIMEOUT_MS);
+                        retrySettleTimer.unref?.();
+                        break;
+                    }
+                    retryPending = false;
+                    clearRetrySettleTimer();
                     finish();
                     break;
+
+                // agent 运行完全静止（含重试/压缩/排队续跑全部结束）——真正的完成信号。
+                // agent_end 在重试场景下会发多次；settled 每次运行只发一次。
+                case 'agent_settled':
+                    flushThinking();
+                    flushBuffer();
+                    retryPending = false;
+                    clearRetrySettleTimer();
+                    finish();
+                    break;
+
+                // === 上下文自动压缩（pi 内置 compaction；摘要本身要调一次模型，耗时数秒到数十秒）===
+                // 不透传的话用户只看到 agent 「卡住」；压缩后上下文继续，不是失败。
+                case 'compaction_start': {
+                    flushThinking();
+                    flushBuffer();
+                    const reason = evt.reason === 'overflow' ? '上下文已溢出' : evt.reason === 'manual' ? '手动' : '接近上下文上限';
+                    options?.onOutput?.(`\n[上下文压缩中（${reason}）：正在把较早的对话总结成摘要，完成后自动继续…]\n`);
+                    break;
+                }
+                case 'compaction_end': {
+                    if (evt.willRetry === true) {
+                        // 溢出恢复：压缩完成后 pi 会重跑本轮，之前记录的溢出错误不再代表本次运行结果
+                        lastErrorMessage = '';
+                    }
+                    if (evt.aborted === true) {
+                        options?.onOutput?.('[上下文压缩已中止]\n');
+                    } else if (evt.errorMessage) {
+                        options?.onOutput?.(`[上下文压缩失败：${String(evt.errorMessage)}]\n`);
+                    } else {
+                        options?.onOutput?.('[上下文压缩完成，继续执行]\n');
+                    }
+                    break;
+                }
 
                 // === 扩展 UI 通道（adw 平台扩展） ===
                 case 'extension_ui_request': {
@@ -864,12 +973,25 @@ export class PiProvider implements CLIProvider {
             armRunWatchdog();
 
             // 发送 prompt：应答 success 即预检通过（preflight），完成由 agent_end 驱动
+            // 发送 prompt 前取模型上下文窗口（usage 事件的分母；未知则为 0，前端回落估算）
+            try {
+                const state = await proc.send({type: 'get_state'}, 5_000) as {model?: {contextWindow?: number}} | undefined;
+                const cw = Number(state?.model?.contextWindow);
+                lastContextWindow = Number.isFinite(cw) && cw > 0 ? cw : 0;
+            } catch {
+                // 取不到不影响运行
+            }
+
             await proc.send({type: 'prompt', message: input.prompt});
             await completion;
+            clearRetrySettleTimer();
+
+            // 自动重试进行中被兑底计时器收尾（极罕见）：也算失败路径，按当前错误透传
+            const finalError = lastErrorMessage || (retryPending ? 'pi 自动重试超时未结束' : '');
 
             // 模型侧错误显式透传（不允许 exitCode=0 掩盖）
-            if (lastErrorMessage) {
-                stderr = `pi 模型调用失败: ${lastErrorMessage}\n${stderr}`;
+            if (finalError) {
+                stderr = `pi 模型调用失败: ${finalError}\n${stderr}`;
                 options?.onError?.(stderr);
             }
 
@@ -883,7 +1005,7 @@ export class PiProvider implements CLIProvider {
             }
 
             return {
-                exitCode: isAborted ? null : (lastErrorMessage ? 1 : 0),
+                exitCode: isAborted ? null : (finalError ? 1 : 0),
                 stdout,
                 stderr: stderr || undefined,
                 aborted: isAborted,
