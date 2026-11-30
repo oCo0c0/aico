@@ -194,9 +194,34 @@ export function applyGlassColor(hex: string | null): void {
 }
 
 /**
- * 应用字体颜色（主题感知）：同时着色主文字（--foreground）与次级文字
- * （--muted-foreground，应用内大量说明文字用这个 token，只改主文字几乎看不出），
- * 深色主题自动提亮一档保证可读。hex = null 清除段恢复主题默认。
+ * 按明暗主题收敛文字亮度，保证所选颜色在两套主题下都可读（保留色相）。
+ *
+ * 旧算法（浅色档原色直出、深色档固定 +35 亮度）在两端都翻过车：
+ * - 浅色主题选了亮色（如为了壁纸可读选的白）→ 白玻璃上看不清；
+ * - 深色主题选了暗色（如黑色）→ +35 后仍是 L=35 的深灰，主题切换没有
+ *   「浅色深字 / 深色浅字」的默认观感。
+ * 现在统一 clamp：浅色档 L∈[10,45]（近黑～中深），深色档 L∈[70,92]（浅灰～近白），
+ * 深色档高饱和压到 ≤60% 避免荧光刺眼。
+ */
+function readableTextVariant(hex: string, dark: boolean): {h: number; s: number; l: number} {
+    const {h, s, l} = hexToHsl(hex);
+    if (dark) {
+        return {h, s: Math.min(s, 60), l: Math.min(92, Math.max(70, l))};
+    }
+    return {h, s: Math.min(s, 78), l: Math.min(45, Math.max(10, l))};
+}
+
+/**
+ * 应用字体颜色（主题感知 + 明暗可读性收敛）：同时着色主文字（--foreground）
+ * 与次级文字（--muted-foreground，应用内大量说明文字用这个 token，只改主文字几乎看不出）。
+ *
+ * ⚠️ 规则必须同时写 :root 与 body 两层（浅/深各一档）：
+ * index.css 的壁纸可读性兑底（html:not(.dark) body[data-wallpaper-active]）把
+ * --foreground 直接声明在 body 上 —— CSS 自定义属性按元素取「自身声明优先于继承」，
+ * body 自己有声明就不再继承 html 上的补丁值（important 只在同一元素内比较），
+ * 这正是「壁纸/视频背景下字体颜色设置失效」的根因。body 层补丁带 !important
+ * 压过该非 important 规则：用户显式选色时全面生效；未开启自定义字色时
+ * 补丁段不存在，壁纸可读性兑底照常工作。hex = null 清除段恢复主题默认。
  */
 export function applyFontColorPatch(hex: string | null): void {
     if (typeof document === 'undefined') return;
@@ -205,14 +230,18 @@ export function applyFontColorPatch(hex: string | null): void {
         flushPatchStyle();
         return;
     }
-    const {h, s} = hexToHsl(hex);
-    const light = triplet(hex);
-    const lightMuted = `${h} ${Math.round(s * 0.55)}% 42%`;
-    const dark = triplet(lightenHex(hex, 35));
-    const darkMuted = `${h} ${Math.round(s * 0.35)}% 68%`;
+    const light = readableTextVariant(hex, false);
+    const dark = readableTextVariant(hex, true);
+    // muted 与主色同色相，降饱和并把亮度往中间收敛一档（浅色稍深、深色稍灰）
+    const lightMuted = `${light.h} ${Math.round(light.s * 0.55)}% ${Math.min(58, Math.max(38, light.l + 14))}%`;
+    const darkMuted = `${dark.h} ${Math.round(dark.s * 0.5)}% ${Math.min(80, Math.max(62, dark.l - 8))}%`;
+    const lightMain = `${light.h} ${light.s}% ${light.l}%`;
+    const darkMain = `${dark.h} ${dark.s}% ${dark.l}%`;
     patchSegments.text = [
-        `:root{--foreground:${light} !important;--muted-foreground:${lightMuted} !important}`,
-        `.dark{--foreground:${dark} !important;--muted-foreground:${darkMuted} !important}`,
+        `:root{--foreground:${lightMain} !important;--muted-foreground:${lightMuted} !important}`,
+        `html:not(.dark) body{--foreground:${lightMain} !important;--muted-foreground:${lightMuted} !important}`,
+        `html.dark{--foreground:${darkMain} !important;--muted-foreground:${darkMuted} !important}`,
+        `html.dark body{--foreground:${darkMain} !important;--muted-foreground:${darkMuted} !important}`,
     ].join('\n');
     flushPatchStyle();
 }

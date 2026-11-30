@@ -3,11 +3,12 @@
  * @description 快捷设置面板 · 外观/字体/吉祥物 三个页签（app-store 偏好）
  *
  * 外观页签对齐 dsh-wallpaper-engine 的「外观」分区：配色（6 预设 + 自定义取色）、
- * 玻璃颜色（6 预设 + 自定义 + 跟随主题）、主题、玻璃透明度、背景照片（经典）、语言。
+ * 玻璃颜色（6 预设 + 自定义 + 跟随主题）、主题、玻璃透明度、语言。
+ * 背景图/视频统一走「壁纸」页签（wallpaper-store，服务端持久化），
+ * 旧的「背景照片（经典）」dataURL 方案已随 body.has-bg 一并移除。
  */
-import {useMemo, useRef} from 'react';
+import {useMemo} from 'react';
 import {useTranslation} from 'react-i18next';
-import {ImagePlus, Trash2} from 'lucide-react';
 import {cn} from '../../lib/utils';
 import {
     ACCENT_PRESETS,
@@ -26,7 +27,7 @@ import {
     isFontInstalled,
 } from '../../lib/font-options';
 import {PET_FORMS, PetAvatar} from '../mascot/pets';
-import {DEFAULT_OPACITY, useAppStore} from '../../stores/app-store';
+import {useAppStore} from '../../stores/app-store';
 import {Input} from '../ui/input';
 import {Row, SectionTitle, SegmentedControl, SliderRow, Toggle} from './controls';
 
@@ -54,7 +55,7 @@ function Swatch({hex, active, title, onClick}: {
     );
 }
 
-/** 外观页签：配色 / 玻璃颜色 / 主题 / 透明度 / 背景照片 / 语言 */
+/** 外观页签：配色 / 玻璃颜色 / 主题 / 透明度 / 语言 */
 export function AppearanceTab() {
     const {t, i18n} = useTranslation();
     const theme = useAppStore(s => s.ui.theme);
@@ -69,9 +70,6 @@ export function AppearanceTab() {
     const setCodeTheme = useAppStore(s => s.setCodeTheme);
     const opacity = useAppStore(s => s.ui.opacity);
     const setOpacity = useAppStore(s => s.setOpacity);
-    const bgImage = useAppStore(s => s.ui.bgImage);
-    const setBgImage = useAppStore(s => s.setBgImage);
-    const bgFileRef = useRef<HTMLInputElement>(null);
 
     const activeAccentId = accent
         ? ACCENT_PRESETS.find(p => p.from.toLowerCase() === accent.from.toLowerCase())?.id ?? 'custom'
@@ -81,13 +79,6 @@ export function AppearanceTab() {
         if (next === locale) return;
         setLocale(next);
         i18n.changeLanguage(next);
-    };
-
-    const handleBgFile = (file: File | undefined) => {
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => setBgImage(String(reader.result));
-        reader.readAsDataURL(file);
     };
 
     return (
@@ -237,40 +228,6 @@ export function AppearanceTab() {
                     onChange={(v) => setOpacity({input: v})}
                     format={(v) => `${Math.round(v * 100)}%`}
                 />
-            </section>
-
-            <section>
-                <SectionTitle title={t('settings.qs.legacyBg')} desc={t('settings.qs.legacyBgDesc')}/>
-                <div className="flex items-center gap-2">
-                    <button
-                        type="button"
-                        className="flex items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-accent"
-                        onClick={() => bgFileRef.current?.click()}
-                    >
-                        <ImagePlus className="h-3.5 w-3.5"/>
-                        {t('settings.qs.legacyBgUpload')}
-                    </button>
-                    <input
-                        ref={bgFileRef}
-                        type="file"
-                        accept="image/*"
-                        className="sr-only"
-                        onChange={(e) => {
-                            handleBgFile(e.target.files?.[0]);
-                            e.target.value = '';
-                        }}
-                    />
-                    {bgImage && (
-                        <button
-                            type="button"
-                            className="flex items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                            onClick={() => setBgImage(null)}
-                        >
-                            <Trash2 className="h-3.5 w-3.5"/>
-                            {t('settings.qs.legacyBgClear')}
-                        </button>
-                    )}
-                </div>
             </section>
 
             <section>

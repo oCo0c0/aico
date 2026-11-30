@@ -32,8 +32,6 @@
         --bg-glow-1: 0 82% 62% / 0.20;
         --bg-glow-2: 350 90% 70% / 0.15;
         --bg-glow-3: 0 82% 62% / 0.11;
-        /* 自定义背景照片遮罩（有照片时启用：轻度压白保证可读，照片透出） */
-        --bg-overlay: 0 0% 100% / 0.38;
         /* 玻璃透明度（浅色通透，玻璃感明显）——颜色与 alpha 分离，alpha 乘以设置中心的透明度系数 */
         --glass-bar-bg: 0 0% 100%;
         --glass-bar-alpha: 0.62;
@@ -45,8 +43,6 @@
         --app-opacity-global: 1;
         --app-opacity-sidebar: 1;
         --app-opacity-input: 0.8;
-        /* 自定义背景照片衰减（body.has-bg 时置 <1，让照片从菜单栏/顶栏透出） */
-        --app-opacity-has-bg: 1;
         /* 代码块配色默认值（「跟随主题」档；其它档由 lib/appearance.ts applyCodeTheme 覆盖） */
         --code-bg: 240 6% 96%;
         --code-fg: 240 6% 16%;
@@ -87,8 +83,6 @@
         --bg-glow-1: 0 85% 68% / 0.32;
         --bg-glow-2: 352 95% 74% / 0.26;
         --bg-glow-3: 0 85% 68% / 0.18;
-        /* 自定义背景照片遮罩（有照片时启用：轻度压暗保证可读，照片透出） */
-        --bg-overlay: 203 30% 12% / 0.42;
         /* 玻璃透明度（深色更实心，保证可读） */
         --glass-bar-bg: 203 30% 19%;
         --glass-bar-alpha: 0.85;
@@ -159,21 +153,6 @@
         padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
     }
 
-    /* 用户自定义背景照片（有背景时由 JS 挂 has-bg 并设置 --user-bg）
-       层级顺序：红光晕(最上) → 照片遮罩(压暗保证可读) → 照片(最底，透出显示) */
-    body.has-bg {
-        /* 有背景照片时衰减菜单栏/顶栏的玻璃不透明度，让照片透出（内容区玻璃本就较透，无需处理） */
-        --app-opacity-has-bg: 0.5;
-        background-image:
-            radial-gradient(80% 60% at 20% 0%, hsl(var(--bg-glow-1)), transparent 55%),
-            radial-gradient(60% 50% at 80% 10%, hsl(var(--bg-glow-2)), transparent 55%),
-            radial-gradient(50% 60% at 55% 100%, hsl(var(--bg-glow-3)), transparent 60%),
-            linear-gradient(hsl(var(--bg-overlay)), hsl(var(--bg-overlay))),
-            var(--user-bg);
-        background-size: auto, auto, auto, cover, cover;
-        background-position: 0 0, 0 0, 0 0, center, center;
-        background-attachment: fixed;
-    }
 }
 
 /* === 毛玻璃效果（透明度系数由设置中心控制，见 --app-opacity-*）===
@@ -182,7 +161,7 @@
    - 内阴影三件套（顶部折射高光/底部反光/发丝描边）+ 海拔投影：厚玻璃立体感；
    - 模糊半径与饱和度联动：壁纸颜色"融化"成柔光而不是灰糊（0 模糊 → 无融化）。 */
 .glass {
-    background: hsl(var(--glass-bar-bg) / calc(var(--glass-bar-alpha) * var(--app-opacity-sidebar) * var(--app-opacity-has-bg)));
+    background: hsl(var(--glass-bar-bg) / calc(var(--glass-bar-alpha) * var(--app-opacity-sidebar)));
     background-image: linear-gradient(180deg, hsl(0 0% 100% / 0.14), hsl(0 0% 100% / 0.04) 38%, hsl(0 0% 100% / 0.01));
     backdrop-filter: blur(20px) saturate(180%);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
@@ -193,7 +172,7 @@
 }
 
 .glass-sidebar {
-    background: hsl(var(--glass-bar-bg) / calc(var(--glass-bar-alpha) * var(--app-opacity-sidebar) * var(--app-opacity-has-bg)));
+    background: hsl(var(--glass-bar-bg) / calc(var(--glass-bar-alpha) * var(--app-opacity-sidebar)));
     background-image: linear-gradient(180deg, hsl(0 0% 100% / 0.14), hsl(0 0% 100% / 0.04) 38%, hsl(0 0% 100% / 0.01));
     backdrop-filter: blur(24px) saturate(180%);
     -webkit-backdrop-filter: blur(24px) saturate(180%);
@@ -323,8 +302,14 @@ body[data-wallpaper-active] {
     --border: 240 6% 74%;
 }
 
-/* 浅色主题：灰阶文字原本按近白页面调校，壁纸+浅遮罩上对比度不足 —— 整条灰阶压深 */
-body[data-wallpaper-active]:not(.dark) {
+/* 浅色主题：灰阶文字原本按近白页面调校，壁纸+浅遮罩上对比度不足 —— 整条灰阶压深。
+   ⚠️ 主题 class（.dark）挂在 <html> 上（applyTheme 只操作 documentElement），
+   以前这里写 body:not(.dark) 判断主题 —— body 永远没有 .dark，深色主题下也命中，
+   把深色壁纸上的浅色文字一并压成近黑（「切深色主题字体颜色不跟随」的根因）。
+   本规则只是「未开启自定义字色」时的可读性兜底：字体颜色补丁
+   （adw-appearance-patch，见 lib/appearance.ts applyFontColorPatch）
+   写 body 层且带 !important，用户显式选色时覆盖这里，壁纸/视频背景下同样生效。 */
+html:not(.dark) body[data-wallpaper-active] {
     --foreground: 240 6% 8%;
     --muted-foreground: 240 4% 38%;
 }

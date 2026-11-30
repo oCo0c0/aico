@@ -405,8 +405,6 @@ interface AppState {
         sidebarCollapsed: boolean;
         /** 语言偏好 */
         locale: 'zh' | 'en';
-        /** 自定义背景照片（dataURL，持久化到 localStorage） */
-        bgImage: string | null;
         /** 中文字体栈（中文/标点优先使用，持久化到 localStorage） */
         fontFamilyZh: string;
         /** 西文字体栈（英文/数字优先使用，中文字符自动回落到中文字体栈） */
@@ -558,8 +556,6 @@ interface AppState {
     setSidebarCollapsed: (collapsed: boolean) => void;
     /** 直接设置主题 */
     setTheme: (theme: Theme) => void;
-    /** 设置自定义背景照片（null 表示清除，恢复默认渐变） */
-    setBgImage: (img: string | null) => void;
     /** 设置语言偏好 */
     setLocale: (locale: 'zh' | 'en') => void;
     /** 设置中英文字体栈（持久化到 localStorage 并立即生效到 CSS 变量） */
@@ -710,39 +706,6 @@ function applyTheme(theme: Theme) {
     }
 }
 
-/** 自定义背景照片 localStorage key */
-const BG_IMAGE_KEY = 'ai-workbench-bg';
-
-/**
- * 从 localStorage 加载自定义背景照片
- * @returns dataURL 或 URL；未设置返回 null
- */
-function loadBgImage(): string | null {
-    if (typeof window === 'undefined') return null;
-    return localStorage.getItem(BG_IMAGE_KEY);
-}
-
-/**
- * 将自定义背景照片应用到 <body>
- *
- * 有照片时在 <body> 挂 has-bg class 并注入 --user-bg（照片 url），
- * 由 CSS 的 body.has-bg 规则叠加主题色遮罩保证文字可读；
- * 无照片时移除，恢复默认多光晕渐变背景。
- *
- * @param img - 背景照片 dataURL/URL；null 表示清除
- */
-function applyBgImage(img: string | null) {
-    if (typeof document === 'undefined') return;
-    const body = document.body;
-    if (img) {
-        body.classList.add('has-bg');
-        body.style.setProperty('--user-bg', `url("${img}")`);
-    } else {
-        body.classList.remove('has-bg');
-        body.style.removeProperty('--user-bg');
-    }
-}
-
 // === 辅助函数：字体设置持久化 ===
 
 /** 字体设置 localStorage key（JSON 对象：fontFamilyZh/fontFamilyEn/fontSize） */
@@ -868,7 +831,7 @@ export function composeEnFontFamily(fontFamilyEn: string, fontFamilyZh: string):
  *
  * 通过 --app-font-zh/--app-font-en/--app-font-size 三个变量供全局 CSS 消费
  * （index.css 的 body font-family/font-size 读取）。本函数只负责 DOM 即时生效，
- * localStorage 持久化由各 set action 自行写入（与 applyBgImage 同模式）。
+ * localStorage 持久化由各 set action 自行写入（与 applyGlassColor 同模式）。
  *
  * @param settings - 要应用的字体设置
  */
@@ -996,7 +959,7 @@ const FONT_COLOR_KEY = 'ai-workbench-font-color';
 export interface FontColorSettings {
     /** 总开关：关闭 = 完全恢复主题文字外观（字体颜色与字重一并失效） */
     enabled: boolean;
-    /** 全局主文字颜色（hex，覆盖 --foreground token） */
+    /** 全局主文字颜色（hex，覆盖 --foreground token；按明暗主题自动收敛亮度，见 lib/appearance.ts readableTextVariant） */
     color: string;
     /** 全局字重 100-900（继承生效，组件显式字重不受影响） */
     weight: number;
@@ -1004,7 +967,7 @@ export interface FontColorSettings {
     caretColor: string | null;
 }
 
-/** 默认开启即可见（蓝 600，与两套主题默认字色都有明显区分）；旧默认 #3a3f4a 与浅色主题字色过于接近，曾让功能看起来「没反应」 */
+/** 默认关闭（跟随主题明暗）；取色器初值蓝 600，与两套主题默认字色都有明显区分 */
 const DEFAULT_FONT_COLOR: FontColorSettings = {enabled: false, color: '#2563eb', weight: 400, caretColor: null};
 
 function loadFontColorSettings(): FontColorSettings {
@@ -1029,7 +992,8 @@ function loadFontColorSettings(): FontColorSettings {
 /**
  * 将字体颜色/字重/光标设置应用到 <html>
  *
- * - 字体颜色走主题感知补丁样式表（浅/深各一档，见 lib/appearance.ts）——
+ * - 字体颜色走主题感知补丁样式表（浅/深各一档，浅色压深、深色提亮保证可读，
+ *   并写 body 层保证壁纸/视频背景下同样生效，见 lib/appearance.ts）——
  *   不能用内联样式：内联会把 :root 与 .dark 两套主题值同时压死（明暗切换失效回归）；
  * - 字重挂 html 的 font-weight（继承生效，不影响按钮/标题等显式字重）；
  * - 光标颜色 caret-color 为继承属性，挂 html 全局生效，null = 自动。
@@ -1054,7 +1018,6 @@ function applyFontColorSettings(s: FontColorSettings): void {
  */
 export const useAppStore = create<AppState>((set, get) => {
     const initialTheme = loadTheme();
-    const initialBgImage = loadBgImage();
     const initialFont = loadFontSettings();
     const initialAccent = loadAccent();
     const initialGlassColor = loadGlassColor();
@@ -1062,7 +1025,6 @@ export const useAppStore = create<AppState>((set, get) => {
     const initialFontColor = loadFontColorSettings();
     // Store 初始化时立即应用主题、背景与字体，避免页面闪烁
     applyTheme(initialTheme);
-    applyBgImage(initialBgImage);
     applyFontSettings(initialFont);
     applyOpacitySettings(loadOpacitySettings());
     // 配色与玻璃底色（null = 跟随主题，apply 内部做 removeProperty 幂等处理）
@@ -1090,7 +1052,6 @@ export const useAppStore = create<AppState>((set, get) => {
             theme: initialTheme,
             sidebarCollapsed: false,
             locale: (localStorage.getItem('locale') as 'zh' | 'en') || 'zh',
-            bgImage: initialBgImage,
             fontFamilyZh: initialFont.fontFamilyZh,
             fontFamilyEn: initialFont.fontFamilyEn,
             fontSize: initialFont.fontSize,
@@ -1201,12 +1162,6 @@ export const useAppStore = create<AppState>((set, get) => {
         setTheme: (theme) => {
             applyTheme(theme);
             return set((state) => ({ui: {...state.ui, theme}}));
-        },
-        setBgImage: (img) => {
-            applyBgImage(img);
-            if (img) localStorage.setItem(BG_IMAGE_KEY, img);
-            else localStorage.removeItem(BG_IMAGE_KEY);
-            return set((state) => ({ui: {...state.ui, bgImage: img}}));
         },
         setLocale: (locale) => {
             localStorage.setItem('locale', locale);
@@ -1567,7 +1522,6 @@ function collectPreferences(ui: UiSlice): Record<string, unknown> {
         codeTheme: ui.codeTheme,
         fontColor: ui.fontColor,
         mascot: ui.mascot,
-        bgImage: ui.bgImage,
     };
 }
 
@@ -1641,13 +1595,6 @@ function applyPreferencePatch(patch: Record<string, unknown>): void {
             form: PET_FORMS.includes(m.form) ? m.form : 'joi-flowers',
             position: sanitizeMascotPosition(m.position),
         };
-    }
-    if ('bgImage' in patch) {
-        const b = patch.bgImage;
-        if (b === null || typeof b === 'string') {
-            next.bgImage = b;
-            applyBgImage(b);
-        }
     }
 
     if (Object.keys(next).length > 0) {
