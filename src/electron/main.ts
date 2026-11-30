@@ -21,6 +21,7 @@ import {fixPath} from './fix-path';
 import {buildServerStdio} from './server-stdio';
 import {overlayColorsFor} from './titlebar-theme';
 import {loadCloseBehavior, saveCloseBehavior} from './tray-settings';
+import {deliverTaskNotification, stopAttention, type TaskNotificationRequest} from './task-notification';
 import {setupUpdater} from './updater';
 import {findAvailablePort} from '../cli/port-finder';
 import {APP_DATA_DIR} from '../shared/app-data-dir';
@@ -158,6 +159,8 @@ function createWindow(url: string): void {
     win.on('closed', () => {
         win = null;
     });
+    // 任务完成通知的任务栏闪烁：用户回到窗口即停（与通知点击、托盘恢复同语义）
+    win.on('focus', () => stopAttention(win));
     // 最大化状态推送给前端（自绘最大化/还原图标切换）
     win.on('maximize', () => win?.webContents.send('adw:maximize-changed', true));
     win.on('unmaximize', () => win?.webContents.send('adw:maximize-changed', false));
@@ -364,6 +367,13 @@ if (!gotLock) {
 
     app.whenReady().then(async () => {
         try {
+            // Windows toast 的硬前提：进程必须绑定 AppUserModelID。安装版由 electron-builder
+            // 写入开始菜单快捷方式（appId 同值）自动关联；dev / portable 无快捷方式，
+            // 必须显式设置，否则主进程 Notification 会被系统静默吞掉。
+            if (process.platform === 'win32') {
+                app.setAppUserModelId('com.along.aico');
+            }
+
             // 渲染进程主题变化 → 运行时更新窗口控制按钮覆盖层配色（仅 Windows 生效）
             ipcMain.on('adw:set-window-controls-theme', (_event, mode: 'light' | 'dark') => {
                 if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
@@ -397,6 +407,19 @@ if (!gotLock) {
             ipcMain.on('adw:input-activity', (_event, kind: 'mouse') => {
                 pawParity = !pawParity;
                 forwardPetInput({kind, side: pawParity ? 'left' : 'right'});
+            });
+
+            // 任务完成系统通知（渲染进程 utils/notification.ts 在桌面端转发到此）
+            ipcMain.on('adw:task-notification', (_event, req: TaskNotificationRequest) => {
+                if (!req || typeof req.status !== 'string') return;
+                deliverTaskNotification(
+                    {status: req.status, taskName: req.taskName},
+                    {
+                        getMainWindow: () => win,
+                        unpackaged: !app.isPackaged || !!process.env.PORTABLE_EXECUTABLE_DIR,
+                        balloon: (title, body) => tray?.displayBalloon({title, content: body}),
+                    },
+                );
             });
 
             // 必须在任何子进程派生之前修复 PATH（子进程继承主进程环境）

@@ -1,11 +1,16 @@
 /**
  * @file ContextIndicator.tsx
- * @description 上下文窗口使用量指示器组件
+ * @description 上下文窗口使用量指示器（输入框上方）
  *
- * 显示当前会话的 token 使用情况，颜色编码：
- * - 绿色 (0-60%)：安全
- * - 黄色 (60-80%)：警告
- * - 红色 (80-100%)：危险
+ * 显示格式对齐 Orca：「已用 234K / 1.0M · 23%」，即「最大 1M、现在用了多少 K」。
+ *
+ * 数据源优先级：
+ * 1. `usage` 属性 —— 引擎报告的真实 usage（pi message.usage / Claude assistant.usage），
+ *    服务端经 agent-execution:usage 事件下发并持久化到执行记录；与引擎自身压缩触发同口径，
+ *    压缩后自动回落。这是**准确值**。
+ * 2. 无 usage 时 —— 用会话日志字符数估算（粗略兜底），并在文案上标注「估算」。
+ *
+ * 颜色：<70% 绿（安全）、70-85% 黄（接近压缩线）、≥85% 红（即将压缩/溢出）。
  */
 
 import {useMemo} from 'react';
@@ -13,80 +18,70 @@ import {AlertCircle, Activity} from 'lucide-react';
 import {estimateTokens, calculateUsagePercentage, getUsageTheme, formatTokenCount} from '../lib/token-estimator';
 import {cn} from '../lib/utils';
 
+/** 引擎报告的上下文用量（与 app-store ContextUsage 同构） */
+export interface ContextUsageLike {
+    usedTokens: number;
+    /** 模型窗口大小；0 = 引擎未报告 */
+    contextWindow: number;
+}
+
 interface ContextIndicatorProps {
-    /** 会话日志内容（用于估算 token） */
+    /** 会话日志内容（无 usage 时用于估算 token） */
     logs?: string[];
     /** 单个日志字符串（用于替代 logs） */
     logText?: string;
-    /** 最大 token 容量（默认 300K） */
+    /** 引擎报告的真实用量（优先于估算） */
+    usage?: ContextUsageLike | null;
+    /** 估算模式下的最大 token 容量（默认 1M，与主流模型对齐） */
     maxTokens?: number;
-    /** 是否显示详细信息 */
-    showDetails?: boolean;
     /** 自定义类名 */
     className?: string;
-    /** 新会话建议回调（超过 80% 时触发） */
+    /** 新会话建议回调（超过 85% 时触发） */
     onSuggestNewSession?: () => void;
 }
 
-/**
- * 上下文窗口指示器组件
- *
- * @example
- * ```tsx
- * <ContextIndicator logs={planLogs} maxTokens={300000} />
- * ```
- */
+/** 估算模式下无数据时的窗口默认值 */
+const DEFAULT_WINDOW = 1_000_000;
+
 export default function ContextIndicator({
     logs,
     logText,
-    maxTokens = 300000,
-    showDetails = false,
+    usage,
+    maxTokens = DEFAULT_WINDOW,
     className = '',
-    onSuggestNewSession
+    onSuggestNewSession,
 }: ContextIndicatorProps) {
-    // 合并日志内容
-    const content = useMemo(() => {
-        if (logText) return logText;
-        if (logs) return logs.join('\n');
-        return '';
-    }, [logs, logText]);
-
-    // 估算 token 使用量
-    const {usedTokens, percentage, theme} = useMemo(() => {
+    const {usedTokens, window, percentage, theme, exact} = useMemo(() => {
+        // 1) 引擎真实 usage（窗口未知时用默认窗口算百分比，但标记为非精确）
+        if (usage && usage.usedTokens > 0) {
+            const w = usage.contextWindow > 0 ? usage.contextWindow : maxTokens;
+            const pct = calculateUsagePercentage(usage.usedTokens, w);
+            return {usedTokens: usage.usedTokens, window: w, percentage: pct, theme: getUsageTheme(pct), exact: usage.contextWindow > 0};
+        }
+        // 2) 字符估算兜底
+        const content = logText || (logs ? logs.join('\n') : '');
         const used = estimateTokens(content);
         const pct = calculateUsagePercentage(used, maxTokens);
+        return {usedTokens: used, window: maxTokens, percentage: pct, theme: getUsageTheme(pct), exact: false};
+    }, [usage, logs, logText, maxTokens]);
 
-        return {
-            usedTokens: used,
-            percentage: pct,
-            theme: getUsageTheme(pct)
-        };
-    }, [content, maxTokens, logs]);
-
-    // 圆环进度条计算
+    // 圆环进度条
     const circumference = 2 * Math.PI * 18; // r=18
     const strokeDashoffset = circumference - (percentage / 100) * circumference;
 
-    // 是否显示警告（提前到 80%，给用户更多时间响应）
-    const showWarning = percentage >= 80;
-    // 是否为空状态
-    const isEmpty = content.length < 100;
+    const showWarning = percentage >= 85;
+    const isEmpty = usedTokens <= 0;
 
     return (
-        <div className={cn('flex items-center gap-2', className)}>
+        <div className={cn('flex items-center gap-2', className)} title={
+            exact
+                ? '模型返回的真实上下文用量（与引擎自动压缩同口径）'
+                : '引擎尚未报告用量，按日志字符数估算'
+        }>
             {/* 圆环进度条 */}
             <div className="relative w-10 h-10">
                 <svg className="transform -rotate-90 w-10 h-10">
-                    {/* 背景圆环 */}
-                    <circle
-                        cx="20"
-                        cy="20"
-                        r="18"
-                        fill="none"
-                        className="stroke-muted/30"
-                        strokeWidth="3"
-                    />
-                    {/* 进度圆环 */}
+                    <circle cx="20" cy="20" r="18" fill="none" className="stroke-muted/30" strokeWidth="3"/>
                     <circle
                         cx="20"
                         cy="20"
@@ -99,42 +94,39 @@ export default function ContextIndicator({
                         strokeLinecap="round"
                     />
                 </svg>
-                {/* 中心图标/百分比 */}
                 <div className="absolute inset-0 flex items-center justify-center">
-                    {showWarning ? (
-                        <AlertCircle className={cn('h-4 w-4 animate-pulse', theme.color)} />
-                    ) : (
-                        <Activity className={cn('h-4 w-4', theme.color)} />
-                    )}
+                    {showWarning
+                        ? <AlertCircle className={cn('h-4 w-4 animate-pulse', theme.color)}/>
+                        : <Activity className={cn('h-4 w-4', theme.color)}/>}
                 </div>
             </div>
 
-            {/* 文本信息 */}
+            {/* 文本：已用 234K / 1.0M · 23% */}
             <div className="flex flex-col">
                 <div className="flex items-center gap-2">
                     {isEmpty ? (
-                        <span className="text-xs text-muted-foreground">
-                            暂无对话
-                        </span>
+                        <span className="text-xs text-muted-foreground">暂无对话</span>
                     ) : (
                         <>
-                            <span className={cn('text-xs font-medium', theme.color)}>
-                                上下文: {percentage.toFixed(1)}%
+                            <span className="text-xs text-muted-foreground">上下文</span>
+                            <span className={cn('text-xs font-medium tabular-nums', theme.color)}>
+                                {formatTokenCount(usedTokens)}
                             </span>
-                            {showDetails && (
-                                <span className="text-xs text-muted-foreground">
-                                    ({formatTokenCount(usedTokens)} / {formatTokenCount(maxTokens)})
-                                </span>
+                            <span className="text-xs text-muted-foreground tabular-nums">
+                                / {formatTokenCount(window)}
+                            </span>
+                            <span className={cn('text-xs tabular-nums', theme.color)}>
+                                · {percentage.toFixed(0)}%
+                            </span>
+                            {!exact && (
+                                <span className="text-[10px] text-muted-foreground/70">估算</span>
                             )}
                             {showWarning && onSuggestNewSession && (
                                 <button
                                     onClick={onSuggestNewSession}
                                     className={cn(
                                         'text-xs px-2 py-0.5 rounded border transition-colors',
-                                        theme.color,
-                                        theme.bg,
-                                        theme.border,
-                                        'hover:opacity-80'
+                                        theme.color, theme.bg, theme.border, 'hover:opacity-80'
                                     )}
                                 >
                                     开始新会话
@@ -144,9 +136,7 @@ export default function ContextIndicator({
                     )}
                 </div>
                 {showWarning && !onSuggestNewSession && (
-                    <span className="text-xs text-muted-foreground">
-                        建议开始新会话
-                    </span>
+                    <span className="text-xs text-muted-foreground">建议开始新会话</span>
                 )}
             </div>
         </div>

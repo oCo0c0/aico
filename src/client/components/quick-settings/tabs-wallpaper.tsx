@@ -11,6 +11,7 @@ import {useTranslation} from 'react-i18next';
 import {Film, Image as ImageIcon, Pause, Play, RefreshCw, X} from 'lucide-react';
 import {cn} from '../../lib/utils';
 import {useDesktopUpdate} from '../../hooks/useDesktopUpdate';
+import {useAppStore} from '../../stores/app-store';
 import {useWallpaperStore} from '../../stores/wallpaper-store';
 import {Vinyl} from '../wallpaper/Vinyl';
 import {Row, SectionTitle, SliderRow, Toggle} from './controls';
@@ -173,6 +174,9 @@ export function AdvancedTab() {
             {/* 版本与更新（仅桌面环境渲染；自动检查由主进程静默进行，这里提供手动入口） */}
             <UpdateSection/>
 
+            {/* 任务完成通知（对齐 Orca agent-task-complete：桌面端窗口聚焦时不打扰，托盘/最小化/失焦时系统通知 + 任务栏闪烁） */}
+            <NotificationSection/>
+
             <section>
                 <SectionTitle title={t('settings.wallpaper.sectionPlayback')}/>
                 <div className="divide-y divide-border/40">
@@ -257,6 +261,32 @@ export function AdvancedTab() {
  * 状态行。自动检查/下载由主进程静默完成（UpdateNotice 负责打扰式提示），
  * 这里只做「用户主动想看看有没有新版」的入口与结果反馈。
  */
+/**
+ * 通知区（对齐 Orca 的 agent-task-complete 设置）
+ *
+ * 开关：ui.notificationsEnabled（跨来源同步）。投递策略固定为 Orca 的 suppressWhenFocused：
+ * 窗口可见且聚焦时不弹（用户正盯着），托盘隐藏 / 最小化 / 失焦时弹系统通知 + 任务栏闪烁。
+ * Web 端走浏览器 Notification / 应用内 toast，同一开关。
+ */
+function NotificationSection() {
+    const {t} = useTranslation();
+    const enabled = useAppStore((s) => s.ui.notificationsEnabled);
+    const setEnabled = useAppStore((s) => s.setNotificationsEnabled);
+    return (
+        <section>
+            <SectionTitle title={t('notifications.sectionTitle')} desc={t('notifications.sectionDesc')}/>
+            <div className="divide-y divide-border/40">
+                <Row label={t('notifications.taskComplete')} hint={t('notifications.taskCompleteHint')}>
+                    <Toggle checked={enabled} onChange={setEnabled} label={t('notifications.taskComplete')}/>
+                </Row>
+                <Row label={t('notifications.suppressWhenFocused')} hint={t('notifications.suppressWhenFocusedHint')}>
+                    <span className="text-xs text-muted-foreground">{t('notifications.alwaysOn')}</span>
+                </Row>
+            </div>
+        </section>
+    );
+}
+
 function UpdateSection() {
     const {t} = useTranslation();
     const {state, isDesktop, isManualCheck, check, install} = useDesktopUpdate();

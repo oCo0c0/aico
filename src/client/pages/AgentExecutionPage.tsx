@@ -16,7 +16,7 @@ import {onWsEvent, type AgentExecutionUpdateEvent} from '../lib/ws-events';
 import {usePageActiveRef} from '../hooks/usePageActive';
 import {useTranslation} from 'react-i18next';
 import {apiGet, apiPost, apiPut, apiDelete, pickFolder} from '../api';
-import {notifyTaskResult, notifyError} from '../utils/notification';
+import {notifyError} from '../utils/notification';
 import {useAppStore} from '../stores/app-store';
 import {cn, formatRelativeTime} from '../lib/utils';
 import {
@@ -141,6 +141,7 @@ export default function AgentExecutionPage() {
 
     const logsByExecution = useAppStore((s) => s.agents.logsByExecution);
     const setAgentExecutionLogs = useAppStore((s) => s.setAgentExecutionLogs);
+    const setContextUsage = useAppStore((s) => s.setContextUsage);
     const removeAgentExecutionLogs = useAppStore((s) => s.removeAgentExecutionLogs);
     const setActiveAgentExecution = useAppStore((s) => s.setActiveAgentExecution);
 
@@ -225,8 +226,6 @@ export default function AgentExecutionPage() {
     const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
     // 页面活跃判定（ref 语义）：keep-alive 隐藏页/隐藏标签页暂停后台轮询
     const isPageActive = usePageActiveRef();
-    // 本次任务期间是否见到过运行中状态（ref 跨 effect 重建保持，局部变量会因依赖抖动被重置）
-    const sawRunningRef = useRef(false);
 
     // 派生状态（基于 STATUS_META，新增状态无需改 UI 代码）
     const execStatus = detail?.status ?? 'idle';
@@ -291,6 +290,8 @@ export default function AgentExecutionPage() {
             setWorkspacePath(data.workspacePath);
             // 用历史日志初始化该执行的分桶（多 Agent 隔离：每个任务只读自己的桶）
             setAgentExecutionLogs(id, data.logs || []);
+            // 恢复上次持久化的上下文用量（刷新后指示器不空）
+            if (data.contextUsage) setContextUsage(id, data.contextUsage);
             // 记录当前活跃执行
             setActiveAgentExecution(id);
         } catch (err) {
@@ -729,7 +730,6 @@ export default function AgentExecutionPage() {
 
         let cancelled = false;
         let fast = true; // 当前轮询频率：running 1.5s / 非 running 10s
-        sawRunningRef.current = false;
 
         const poll = async () => {
             if (!isPageActive()) return; // 非活跃页/隐藏标签页跳过本轮
@@ -737,18 +737,11 @@ export default function AgentExecutionPage() {
                 const data = await apiGet<AgentExecutionDetail>(`/agent-execution/${activeId}/detail`);
                 if (cancelled) return;
                 setDetail(data);
-                if (data.status === 'running') {
-                    sawRunningRef.current = true;
-                }
                 const wantFast = data.status === 'running';
                 if (wantFast !== fast) {
                     fast = wantFast;
                     if (!wantFast) {
-                        // 进入终态：刷新一次列表；通知只在「本轮见过 running」后发一次
-                        if (sawRunningRef.current) {
-                            sawRunningRef.current = false;
-                            notifyTaskResult(data.status, data.requirementTitle);
-                        }
+                        // 进入终态：刷新一次列表（完成通知已改由 hooks/useTaskNotifications 订阅 WS 全局发）
                         loadHistory();
                     }
                     if (pollRef.current) clearInterval(pollRef.current);
@@ -778,6 +771,7 @@ export default function AgentExecutionPage() {
 
     // 日志消息（当前执行分桶 → LogMessageData[]，供 LogViewer 渲染；多 Agent 并行互不混入）
     const currentLogs = activeId ? (logsByExecution[activeId] || []) : [];
+    const contextUsage = useAppStore((s) => s.agents.contextUsage);
     const logMessages = useParsedLogs(currentLogs, {finalizeRunning: isDone});
     // 本次产出：写类工具（Write/Edit/MultiEdit/NotebookEdit）成功变更的文件（执行结束后展示）
     const deliverables = useMemo(() => deliverableFilesFromMessages(logMessages), [logMessages]);
@@ -1035,6 +1029,7 @@ export default function AgentExecutionPage() {
                                     </div>
                                     <ContextIndicator
                                         logs={currentLogs}
+                                        usage={activeId ? contextUsage[activeId] : undefined}
                                         onSuggestNewSession={handleNewSession}
                                     />
                                 </div>

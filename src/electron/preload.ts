@@ -73,4 +73,12 @@ contextBridge.exposeInMainWorld('adwDesktop', {
     installUpdate: (): void => {
         ipcRenderer.send('adw:update-install');
     },
+
+    /**
+     * 任务完成系统通知（桌面端走主进程 electron.Notification，稳定弹出）
+     * 主进程按窗口态决定是否打扰：可见且聚焦时不弹，托盘隐藏/最小化/失焦时弹 + 任务栏闪烁
+     */
+    notifyTaskResult: (req: {status: string; taskName?: string}): void => {
+        ipcRenderer.send('adw:task-notification', req);
+    },
 });

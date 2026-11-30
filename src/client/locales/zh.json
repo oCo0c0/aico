@@ -958,6 +958,15 @@
       "scopeNote": "备份范围：模型供应商（不含 API Key，导入后需重新填写）、MCP 服务器、Skills（含正文）、外观设置（字体/字号/主题/界面语言）。"
     }
   },
+  "notifications": {
+    "sectionTitle": "通知",
+    "sectionDesc": "Agent 执行 / 代码执行完成时提醒；桌面端由系统通知投递，窗口隐藏到托盘或最小化时任务栏闪烁",
+    "taskComplete": "任务完成通知",
+    "taskCompleteHint": "执行成功、失败或中止时弹出",
+    "suppressWhenFocused": "窗口聚焦时不打扰",
+    "suppressWhenFocusedHint": "你正盯着窗口时不弹通知；离开、最小化或切到其他应用时才提醒",
+    "alwaysOn": "始终开启"
+  },
   "update": {
     "sectionTitle": "版本与更新",
     "sectionDesc": "启动时自动检查新版本，发现后自动下载，退出时自动安装",

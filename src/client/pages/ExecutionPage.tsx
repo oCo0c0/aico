@@ -132,6 +132,7 @@ export default function ExecutionPage() {
     // 这些状态用于与计划页面触发的实时执行保持同步
     const {run: guideRun, steps: guideSteps, handleJoyrideEvent} = useGuide('execution');
     const storeExecutionId = useAppStore((s) => s.execution.executionId);
+    const contextUsageMap = useAppStore((s) => s.agents.contextUsage);
     const storeStatus = useAppStore((s) => s.execution.status);
     const storeLogs = useAppStore((s) => s.execution.logs);
     const setExecutionStatus = useAppStore((s) => s.setExecutionStatus);
@@ -790,6 +791,7 @@ export default function ExecutionPage() {
                                     {/* 上下文指示器 */}
                                     <ContextIndicator
                                         logs={displayLogs.map(l => typeof l === 'string' ? l : JSON.stringify(l))}
+                                        usage={storeExecutionId ? contextUsageMap[`exec:${storeExecutionId}`] : undefined}
                                         onSuggestNewSession={handleNewSession}
                                     />
                                 </div>

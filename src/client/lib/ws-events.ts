@@ -53,6 +53,8 @@ export interface AgentExecutionUpdateEvent {
     /** permission_request（参数对象，形状随工具而变） */
     toolInput?: unknown;
     displayName?: string;
+    /** status（终态）：任务标题，桌面通知正文用 */
+    requirementTitle?: string;
     [key: string]: unknown;
 }
 

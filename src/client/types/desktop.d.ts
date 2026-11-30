@@ -28,6 +28,8 @@ declare global {
             checkForUpdate: () => void;
             /** 安装已下载的更新（退出并启动安装器；仅 downloaded 状态下生效） */
             installUpdate: () => void;
+            /** 任务完成系统通知（桌面端由主进程投递，按窗口态决定是否打扰） */
+            notifyTaskResult: (req: {status: string; taskName?: string}) => void;
         };
     }
 

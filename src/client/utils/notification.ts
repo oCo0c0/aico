@@ -1,9 +1,15 @@
 /**
  * @file notification.ts
- * @description 任务结果通知：任务执行成功/失败时提示用户。
- *   优先走系统通知（Notification API）；权限被拒/不支持时降级为应用内 toast
- *   （右上角滑入，5s 自动消失），保证任何环境下都有可见反馈。
- *   开关读自 app-store 的 ui.notificationsEnabled（设置-外观内可切换）。
+ * @description 任务结果通知：任务执行成功/失败/中止时提示用户。
+ *   - **桌面端（Electron）**：转发主进程 `electron.Notification`（WinRT toast，托盘隐藏/最小化时
+ *     稳定弹出），主进程按窗口态决定是否打扰（可见且聚焦时不弹），点击通知聚焦窗口。
+ *     对齐 Orca 的 agent-task-complete 语义。
+ *   - **Web 端**：优先走浏览器 Notification API；权限被拒/不支持时降级为应用内 toast。
+ *   开关读自 app-store 的 ui.notificationsEnabled。
+ *
+ * 触发源（见 hooks/useTaskNotifications.ts）：订阅 WS `agent-execution:update`(type=status)
+ * 终态事件——事件源在服务端，用户切页/窗口隐藏到托盘时同样送达。旧实现在页面轮询里发，
+ * 切到别的页面或最小化后轮询暂停，量需要通知的时刻反而不通知。
  */
 
 import {useAppStore} from '../stores/app-store';
@@ -85,12 +91,14 @@ function showToast(title: string, status: string): void {
 export function notifyTaskResult(status: string, taskName?: string): void {
     if (!useAppStore.getState().ui.notificationsEnabled) return;
 
-    const title = taskName ? `${STATUS_TITLE[status] ?? '任务已结束'}：${taskName}` : (STATUS_TITLE[status] ?? '任务已结束');
+    // 桌面端：交主进程投递（是否打扰由主进程按窗口态决定；点击通知聚焦窗口）
+    if (window.adwDesktop?.notifyTaskResult) {
+        window.adwDesktop.notifyTaskResult({status, taskName});
+        return;
+    }
 
-    // Electron 下跳过系统通知：Windows 要求应用已安装（AppUserModelID + 开始菜单快捷方式）
-    // 才能弹 toast，`electron .` 开发模式会被系统静默吞掉——直接用应用内 toast，稳定可见
-    const isElectron = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
-    if (!isElectron && showSystemNotification(title)) return;
+    const title = taskName ? `${STATUS_TITLE[status] ?? '任务已结束'}：${taskName}` : (STATUS_TITLE[status] ?? '任务已结束');
+    if (showSystemNotification(title)) return;
     showToast(title, status);
 }
 

@@ -930,6 +930,15 @@
       "scopeNote": "Backup scope: model providers (without API keys — re-enter them after import), MCP servers, Skills (with content), appearance settings (fonts/font size/theme/language)."
     }
   },
+  "notifications": {
+    "sectionTitle": "Notifications",
+    "sectionDesc": "Alert when an agent run or code execution finishes; delivered as system notifications on desktop, with taskbar flash when hidden to tray or minimized",
+    "taskComplete": "Task completion",
+    "taskCompleteHint": "Notify when a run completes, fails or is aborted",
+    "suppressWhenFocused": "Suppress when window is focused",
+    "suppressWhenFocusedHint": "No popups while you are watching the window; notify only when away, minimized or in another app",
+    "alwaysOn": "Always on"
+  },
   "update": {
     "sectionTitle": "Version & Updates",
     "sectionDesc": "Checks for updates on startup, downloads automatically, installs on quit",

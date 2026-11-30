@@ -16,6 +16,7 @@ import {useTranslation} from 'react-i18next';
 import {useAppStore, syncUiPreferences} from '../stores/app-store';
 import {useKeyboardShortcuts} from '../hooks/useKeyboardShortcuts';
 import {useWebSocket} from '../hooks/useWebSocket';
+import {useTaskNotifications} from '../hooks/useTaskNotifications';
 import {useResizableWidth, ResizeHandle} from '../hooks/useResizableWidth';
 import {PageActiveContext} from '../hooks/usePageActive';
 import SetupWizard from './SetupWizard';
@@ -198,6 +199,8 @@ export default function Layout() {
 
     useWebSocket();
     useKeyboardShortcuts();
+    // 任务完成通知：WS 终态事件驱动（不随页面切换/窗口隐藏中断）
+    useTaskNotifications();
 
     // 壁纸层：启动初始化（localStorage 缓存先行回显 → 服务端设置合并）。
     // init 内部幂等，StrictMode 双挂载安全。

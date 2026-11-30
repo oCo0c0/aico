@@ -10,7 +10,6 @@ import {useEffect, useRef, useState, useCallback, useMemo, forwardRef, useImpera
 import {usePageActiveRef} from '../hooks/usePageActive';
 import {useTranslation} from 'react-i18next';
 import {apiGet, apiPost} from '../api';
-import {notifyTaskResult} from '../utils/notification';
 import {useAppStore} from '../stores/app-store';
 import type {ExecutionLogEntry} from '../stores/app-store';
 import {cn} from '../lib/utils';
@@ -188,8 +187,6 @@ const ExecutionPanel = forwardRef<PanelHandle, ExecutionPanelProps>(function Exe
     // 当前执行的已知全量日志（增量累积）：首次加载 logsFrom=0 拿全量，
     // 之后轮询从已知长度继续拉新增段拼接——修复「刷新后只剩服务端尾部 200 条」的截断
     const fullLogsRef = useRef<string[] | null>(null);
-    // 本次任务期间是否见到过运行中状态（ref 跨 effect 重建保持，局部变量会因依赖抖动被重置）
-    const sawRunningRef = useRef(false);
     const [pollKey, setPollKey] = useState(0); // 递增以重启轮询
 
     // 对外暴露 send()：共用输入框发送时调用（斜杠命令先交服务端分发，命令不下发给模型）
@@ -307,7 +304,6 @@ const ExecutionPanel = forwardRef<PanelHandle, ExecutionPanelProps>(function Exe
     useEffect(() => {
         if (!activeId) return;
 
-        sawRunningRef.current = false;
         fullLogsRef.current = null; // 轮询周期重启（切换执行）：重新全量加载
         const poll = async () => {
             if (!isPageActive()) return; // 非活跃页/隐藏标签页跳过本轮
@@ -318,8 +314,6 @@ const ExecutionPanel = forwardRef<PanelHandle, ExecutionPanelProps>(function Exe
                 const from = known ? known.length : 0;
                 const data = await apiGet<ExecutionDetail>(`/execution/${activeId}/status?logsFrom=${from}`);
                 applyDetail(data);
-
-                if (data.status === 'running') sawRunningRef.current = true;
 
                 // 如果当前活跃执行就是 store 中的实时执行，则同步更新 store 状态
                 if (activeId === storeExecutionId) {
@@ -337,10 +331,10 @@ const ExecutionPanel = forwardRef<PanelHandle, ExecutionPanelProps>(function Exe
                     // poll 只更新 detail（执行状态 + 历史日志），避免与 WebSocket 双源重复追加导致回复显示两遍。
                 }
 
-                // 执行结束时停止轮询，刷新历史列表，并自动聚焦回复输入框
+                // 执行结束时停止轮询，刷新历史列表
+                // （完成通知已改由 hooks/useTaskNotifications 订阅 WS 终态事件全局发，不随页面可见性中断）
                 if (['completed', 'failed', 'aborted'].includes(data.status)) {
                     if (pollRef.current) clearInterval(pollRef.current);
-                    if (sawRunningRef.current) notifyTaskResult(data.status, data.planId ? `计划 ${data.planId.slice(0, 8)}` : undefined);
                     loadHistory();
                 }
                 // 技能执行完成，等待用户确认

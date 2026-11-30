@@ -318,6 +318,17 @@ interface AvailableModelsEntry {
 }
 
 /**
+ * 上下文用量（引擎报告的真实 usage，与 types/agent-execution.ts 的 contextUsage 同构）
+ * usedTokens = 本轮送入模型的全部 token（input+output+cacheRead+cacheWrite）；
+ * contextWindow = 模型窗口大小，0 = 引擎未报告（指示器回落到字符估算）
+ */
+export interface ContextUsage {
+    usedTokens: number;
+    contextWindow: number;
+    updatedAt?: string;
+}
+
+/**
  * 全局应用状态接口
  * @description 定义整个应用的完整状态树及所有 action 方法。
  *              状态按业务模块划分为：需求、工作空间、计划、执行、测试、管道、WebSocket、UI。
@@ -489,6 +500,8 @@ interface AppState {
         logs: string[];
         /** 按执行ID分桶的日志（多 Agent 并行隔离：每个任务的日志只进自己的桶） */
         logsByExecution: Record<string, string[]>;
+        /** 按执行ID的上下文用量（引擎真实 usage；输入框上方的指示器读这里） */
+        contextUsage: Record<string, ContextUsage>;
     };
 
     // === Action 方法 ===
@@ -648,6 +661,8 @@ interface AppState {
     setAgentExecutionLogs: (executionId: string, logs: string[]) => void;
     /** 删除指定执行的分桶日志（删除任务时清理） */
     removeAgentExecutionLogs: (executionId: string) => void;
+    /** 设置指定执行的上下文用量（WS agent-execution:usage / 详情加载时） */
+    setContextUsage: (executionId: string, usage: ContextUsage) => void;
 }
 
 // === 辅助函数：主题持久化 ===
@@ -1079,7 +1094,7 @@ export const useAppStore = create<AppState>((set, get) => {
         },
         projects: {list: [], active: null, loading: false},
         tasks: {list: [], activeTaskId: null, logsByTask: {}, scheduler: null},
-        agents: {executions: [], activeExecutionId: null, logs: [], logsByExecution: {}},
+        agents: {executions: [], activeExecutionId: null, logs: [], logsByExecution: {}, contextUsage: {}},
 
         // === 需求管理 Actions ===
         setRequirements: (list) =>
@@ -1487,7 +1502,11 @@ export const useAppStore = create<AppState>((set, get) => {
                 const next = {...state.agents.logsByExecution};
                 delete next[executionId];
                 return {agents: {...state.agents, logsByExecution: next}};
-            })
+            }),
+        setContextUsage: (executionId, usage) =>
+            set((state) => ({
+                agents: {...state.agents, contextUsage: {...state.agents.contextUsage, [executionId]: usage}},
+            })),
     };
 });
 

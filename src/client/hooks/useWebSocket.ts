@@ -78,6 +78,7 @@ export function useWebSocket() {
     const setActiveAgentExecution = useAppStore((s) => s.setActiveAgentExecution);
     const addAgentLog = useAppStore((s) => s.addAgentLog);
     const addAgentLogToExecution = useAppStore((s) => s.addAgentLogToExecution);
+    const setContextUsage = useAppStore((s) => s.setContextUsage);
 
     /**
      * WebSocket 消息处理回调
@@ -138,6 +139,19 @@ export function useWebSocket() {
                             content: `Step ${message.data.stepIndex} ${message.data.status}`,
                         });
                         break;
+
+                    // 上下文用量（引擎真实 usage）→ store，输入框上方指示器显示 已用/窗口
+                    case 'execution:usage': {
+                        const u = message.data as {executionId?: string; usedTokens?: number; contextWindow?: number} | undefined;
+                        if (typeof u?.executionId === 'string' && typeof u.usedTokens === 'number' && u.usedTokens > 0) {
+                            setContextUsage(`exec:${u.executionId}`, {
+                                usedTokens: u.usedTokens,
+                                contextWindow: typeof u.contextWindow === 'number' ? u.contextWindow : 0,
+                                updatedAt: new Date().toISOString(),
+                            });
+                        }
+                        break;
+                    }
 
                     // 执行全部完成：更新执行状态为"已完成"或"已失败"
                     case 'execution:complete':
@@ -403,10 +417,25 @@ export function useWebSocket() {
                             emitWsEvent('agent-execution:update', {
                                 type: 'status',
                                 executionId: message.data.executionId,
-                                status: message.data.status
+                                status: message.data.status,
+                                // 终态标题（桌面通知正文用；服务端 broadcastComplete 带）
+                                requirementTitle: message.data.requirementTitle,
                             });
                         }
                         break;
+
+                    // 上下文用量（引擎真实 usage）→ store，输入框上方指示器显示 已用/窗口
+                    case 'agent-execution:usage': {
+                        const u = message.data as {executionId?: string; usedTokens?: number; contextWindow?: number} | undefined;
+                        if (typeof u?.executionId === 'string' && typeof u.usedTokens === 'number' && u.usedTokens > 0) {
+                            setContextUsage(u.executionId, {
+                                usedTokens: u.usedTokens,
+                                contextWindow: typeof u.contextWindow === 'number' ? u.contextWindow : 0,
+                                updatedAt: new Date().toISOString(),
+                            });
+                        }
+                        break;
+                    }
 
                     // Agent执行页 - 日志消息
                     case 'agent-execution:log':
