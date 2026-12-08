@@ -50,7 +50,11 @@ import {
     GitMerge,
     Copy,
     Square,
+    Eye,
+    FolderOpen,
+    FileDown,
 } from 'lucide-react';
+import {ContextMenu, type ContextMenuState} from '../components/ui/context-menu';
 
 /**
  * @interface Requirement
@@ -550,10 +554,11 @@ export default function RequirementsPage(): JSX.Element {
     };
 
     /**
-     * 删除已保存的需求
+     * 删除已保存的需求（带确认——列表悬停按钮与右键菜单共用）
      * 如果删除的是当前选中的需求，同时清空选中状态和全局状态
      */
     const handleDelete = async (id: string) => {
+        if (!confirm('确定删除此需求？删除后不可恢复。')) return;
         try {
             await apiDelete(`/requirements/saved/${id}`);
             setSaved(prev => prev.filter(r => r.id !== id));
@@ -564,6 +569,73 @@ export default function RequirementsPage(): JSX.Element {
         } catch {
             // 静默处理删除失败
         }
+    };
+
+    /** 复制文本到剪贴板（失败静默——剪贴板权限被拒等场景不打扰） */
+    const copyText = async (text: string) => {
+        try {
+            await navigator.clipboard.writeText(text);
+        } catch { /* 忽略 */ }
+    };
+
+    /** 在系统文件管理器中打开需求的存储目录（服务端 reveal） */
+    const handleRevealRequirement = async (id: string) => {
+        try {
+            await apiPost(`/requirements/saved/${id}/reveal`, {});
+        } catch {
+            // 目录不存在等：服务端已回错误信息，此处静默（无全局 toast 通道）
+        }
+    };
+
+    /** 导出需求为 Markdown 文件（元信息 + 描述 + 验收标准） */
+    const handleExportRequirement = (req: StoredRequirement) => {
+        const lines = [
+            `# ${req.number ? `${req.number} ` : ''}${req.title}`,
+            '',
+            `- **状态**：${req.status || '-'}｜**优先级**：${req.priority || '-'}｜**负责人**：${req.assignee || '-'}`,
+            `- **来源**：${req.source || '-'}｜**保存时间**：${new Date(req.savedAt).toLocaleString()}`,
+            `- **需求 ID**：${req.id}`,
+            '',
+            '## 描述',
+            '',
+            req.description || '（无描述）',
+        ];
+        if (req.acceptanceCriteria?.length) {
+            lines.push('', '## 验收标准', '', ...req.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`));
+        }
+        if (req.attachments?.length) {
+            lines.push('', '## 附件', '', ...req.attachments.map((a) => `- [${a.name}](${a.url || '#'})`));
+        }
+        const blob = new Blob([lines.join('\n')], {type: 'text/markdown;charset=utf-8'});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${(req.number || req.id).replace(/[\\/:*?"<>|]/g, '_')}-${req.title.slice(0, 30).replace(/[\\/:*?"<>|]/g, '_')}.md`;
+        a.click();
+        URL.revokeObjectURL(url);
+    };
+
+    /** 右键菜单状态（需求列表项） */
+    const [reqContextMenu, setReqContextMenu] = useState<ContextMenuState | null>(null);
+
+    /** 打开需求右键菜单 */
+    const openReqContextMenu = (e: React.MouseEvent, req: StoredRequirement) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setReqContextMenu({
+            x: e.clientX,
+            y: e.clientY,
+            items: [
+                {label: '打开需求', icon: Eye, onClick: () => handleSelect(req)},
+                {label: '在文件夹中显示', icon: FolderOpen, onClick: () => void handleRevealRequirement(req.id)},
+                'separator',
+                {label: '复制标题', icon: Copy, onClick: () => void copyText(`${req.number ? `${req.number} ` : ''}${req.title}`)},
+                {label: '复制需求 ID', icon: Square, onClick: () => void copyText(req.id)},
+                {label: '导出为 Markdown', icon: FileDown, onClick: () => handleExportRequirement(req)},
+                'separator',
+                {label: '删除需求…', icon: Trash2, danger: true, onClick: () => void handleDelete(req.id)},
+            ],
+        });
     };
 
     /**
@@ -1015,11 +1087,12 @@ export default function RequirementsPage(): JSX.Element {
                                 </p>
                             </div>
                         )}
-                        {/* 需求列表项，选中项高亮显示 */}
+                        {/* 需求列表项，选中项高亮显示（右键弹出操作菜单） */}
                         {saved.map(req => (
                             <div
                                 key={req.id}
                                 onClick={() => handleSelect(req)}
+                                onContextMenu={(e) => openReqContextMenu(e, req)}
                                 className={cn(
                                     'flex items-start gap-3 px-4 py-3 border-b border-border/50 cursor-pointer transition-colors group',
                                     selected?.id === req.id
@@ -1407,6 +1480,10 @@ export default function RequirementsPage(): JSX.Element {
                     zIndex: 10000
                 }}
             />
+            {/* 需求列表右键菜单（Portal 到 body） */}
+            {reqContextMenu && (
+                <ContextMenu state={reqContextMenu} onClose={() => setReqContextMenu(null)}/>
+            )}
         </div>
     );
 }

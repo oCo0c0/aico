@@ -66,3 +66,21 @@ export function firstQuotedFamily(stack: string): string | null {
     const m = stack.match(/'([^']+)'/);
     return m ? m[1] : null;
 }
+
+/** 系统字体 option 的 value 前缀（内置选项 value 是完整字体栈字符串，以前缀区分） */
+export const SYSTEM_FONT_PREFIX = 'sys:';
+
+/** 系统字体族名 → option value */
+export function systemFontValue(family: string): string {
+    return SYSTEM_FONT_PREFIX + family;
+}
+
+/** option value → 系统字体族名（非 sys: 前缀值原样返回，便于统一处理 onChange） */
+export function familyOfSystemValue(value: string): string | null {
+    return value.startsWith(SYSTEM_FONT_PREFIX) ? value.slice(SYSTEM_FONT_PREFIX.length) : null;
+}
+
+/** 字体族名 → 写入 store 的字体栈（族名置首，sans-serif 兜底） */
+export function stackForFamily(family: string): string {
+    return `'${family}', sans-serif`;
+}

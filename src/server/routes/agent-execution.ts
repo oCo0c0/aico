@@ -11,6 +11,7 @@ import {createAgentCoordinator, type CoordinatorConfig} from '../services/agent-
 import {WorkspaceService} from '../services/workspace-service.js';
 import type {MinerUService} from '../services/mineru-service.js';
 import {broadcast} from '../websocket.js';
+import {buildTranscript} from '../utils/transcript.js';
 import {isPathWithinRoots} from '../middleware/validation.js';
 import {APP_DATA_DIR} from '../../shared/app-data-dir.js';
 
@@ -434,6 +435,47 @@ export function createAgentExecutionRoutes(
 
             await store.updateSessionId(req.params.id, undefined);
             res.json({success: true});
+        } catch (error) {
+            res.status(500).json({code: 'INTERNAL_ERROR', message: (error as Error).message});
+        }
+    });
+
+    /**
+     * POST /api/agent-execution/:id/fork
+     * 从既有执行派生新执行（继承上下文）：原需求文本 + 应用侧对话纪要（buildTranscript，
+     * 剔除 thinking/工具正文只留结论，≤12k）注入新执行的需求文本 —— 长会话上下文
+     * 快满时「带着进展开新会话」，而不是从零开始。
+     * @body { workspacePath?: string } 覆盖工作区（缺省沿用原执行）
+     */
+    router.post('/:id/fork', async (req, res) => {
+        try {
+            const execution = await store.get(req.params.id);
+            if (!execution) {
+                return res.status(404).json({code: 'NOT_FOUND', message: 'Execution not found'});
+            }
+
+            const transcript = buildTranscript(execution.logs ?? [], 12_000).trim();
+            const forkedText = transcript
+                ? `${execution.requirementText ?? ''}\n\n---\n\n## 前序会话纪要（自动继承）\n\n以下是同一工作在此前会话中的进展纪要，请在此基础上继续工作，不要重复已完成的步骤：\n\n${transcript}`
+                : (execution.requirementText ?? '');
+
+            const forked = await store.create({
+                requirementId: execution.requirementId,
+                requirementText: forkedText,
+                requirementNumber: execution.requirementNumber,
+                requirementTitle: `${execution.requirementTitle || '未命名需求'}（续）`,
+                workspacePath: (typeof req.body?.workspacePath === 'string' && req.body.workspacePath.trim())
+                    ? req.body.workspacePath.trim()
+                    : execution.workspacePath,
+                status: 'ready',
+            });
+
+            await store.addLog(
+                forked.id,
+                `🔁 已继承会话「${execution.requirementTitle || execution.id}」的上下文（原需求${transcript ? ' + 对话纪要' : ''}）`,
+            );
+
+            res.json({executionId: forked.id});
         } catch (error) {
             res.status(500).json({code: 'INTERNAL_ERROR', message: (error as Error).message});
         }

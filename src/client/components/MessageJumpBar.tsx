@@ -1,31 +1,23 @@
 /**
  * @file MessageJumpBar.tsx
- * @description 消息快速跳转栏 —— LogViewer 的用户消息锚点导航（悬浮竖条）。
+ * @description 消息快速跳转栏 —— LogViewer 底部的横向刻度条（scrubber）。
  *
- *   形态：Portal 到 document.body 的 fixed 竖条，**贴在日志面板右缘内侧**、
- *   垂直居中——不随日志滚动、也不随页面滚动移动，任何时刻都可点。
- *   （不能用 LogViewer 内的 absolute：页面滚动会把容器滚出视口；也不能在其内部用
- *   fixed：glass-card 的 backdrop-filter 与 framer-motion 的 transform 会劫持
- *   fixed 的定位基准，故必须 Portal）
+ *   形态：作为日志面板的固定底栏渲染（工具栏 / 滚动区 / 本条 三段布局），
+ *   每条用户消息一个刻度 —— 点击定位、滚动联动高亮、悬停预览。
  *
- *   为什么贴右缘而不是写死左边距：左侧的菜单栏与执行列表都支持拖拽调宽，
- *   任何写死的 left 都会在拖动后错位；右缘用「视口右侧到日志面板右缘的距离」
- *   表达（由 LogViewer 用 ResizeObserver 实测传入），既跟着布局变化，
- *   也不必再为它挤占消息区左侧 32px 槽位。
+ *   为什么是横向底栏而不是悬浮竖条：竖条经 Portal 到 body 后高度只能按视口
+ *   近似封顶，仍会超出日志面板自身的上下边界（面板上下还有页头/输入框）；
+ *   底栏是面板布局的一部分，天然不可能超出日志窗口，刻度再多也只是横向滚动。
  *
  *   交互：
- *     - 点击节点：平滑滚动定位到该消息（定位后目标消息闪烁高亮）
- *     - 滚动联动：当前视口所在段的节点放大高亮
- *     - 悬停预览：预览卡按节点实时坐标 fixed 定位（向右展开会超出视口，故向左展开）
- *     - 节点全部平铺展示（会话内用户消息数量有限，不做内部滚动）
+ *     - 点击刻度：平滑滚动定位到该消息（定位后目标消息闪烁高亮）
+ *     - 滚动联动：当前视口所在段的刻度高亮；激活刻度自动滚入本条可视区
+ *     - 悬停预览：预览卡自刻度上方弹出（左右 clamp 在面板内，不遮计数徽标）
  */
 
-import {useEffect, useState} from 'react';
-import {createPortal} from 'react-dom';
-import {useLocation} from 'react-router-dom';
+import {useEffect, useRef, useState} from 'react';
 import {User} from 'lucide-react';
 import {cn} from '../lib/utils';
-import {previewLeftFor} from '../lib/jumpbar-geometry';
 
 /** 跳转节点：一条用户消息的定位信息 */
 export interface JumpAnchor {
@@ -46,18 +38,13 @@ interface MessageJumpBarProps {
     onJump: (index: number) => void;
     /** 悬停节点（null = 离开）：供日志区同步高亮目标消息 */
     onHoverAnchor?: (index: number | null) => void;
-    /** 可见页面路径前缀：keep-alive 下隐藏页面的 Portal 不随祖先隐藏，
-     *  当前路径不匹配任何前缀时不渲染（undefined = 不限制） */
-    visiblePaths?: string[];
-    /**
-     * 竖条右边缘距视口右侧的距离（px）——由 LogViewer 按日志面板实际位置实测传入；
-     * 缺省值用于无测量场景（如测试/独立渲染）
-     */
-    railRight?: number;
 }
 
 /** 悬停预览的摘要长度上限 */
 const PREVIEW_LIMIT = 120;
+
+/** 预览卡宽度（w-56 = 224px，与定位 clamp 计算保持一致） */
+const PREVIEW_WIDTH = 224;
 
 /** 去掉 Markdown 装饰符生成纯文本预览 */
 function previewText(content: string): string {
@@ -68,46 +55,51 @@ function previewText(content: string): string {
         .slice(0, PREVIEW_LIMIT);
 }
 
-/** 悬停预览的实时坐标信息（fixed 定位需要节点在视口中的实际位置） */
+/** 悬停预览的定位信息（left 相对本条外层容器） */
 interface HoverPreview {
     anchor: JumpAnchor;
     order: number;
-    x: number;
-    y: number;
+    left: number;
 }
 
-export function MessageJumpBar({
-    anchors,
-    activeIndex,
-    onJump,
-    onHoverAnchor,
-    visiblePaths,
-    railRight = 12,
-}: MessageJumpBarProps) {
+export function MessageJumpBar({anchors, activeIndex, onJump, onHoverAnchor}: MessageJumpBarProps) {
     const [preview, setPreview] = useState<HoverPreview | null>(null);
-    const location = useLocation();
+    /** 外层容器（预览卡 left 定位基准，relative） */
+    const wrapRef = useRef<HTMLDivElement | null>(null);
+    /** 刻度横向滚动层 */
+    const scrollRef = useRef<HTMLDivElement | null>(null);
 
-    // keep-alive：本组件经 Portal 挂到 body，隐藏页面的 visibility:hidden 管不到它，
-    // 必须按当前路径自行判断是否可见（visiblePaths 由各页面传入自己的路径前缀）。
-    // 注意判定要放在所有 hooks 之后（条件提前返回会破坏 hooks 顺序）
-    const pathVisible = !visiblePaths || visiblePaths.some((p) => location.pathname.startsWith(p));
-
-    // 卸载/空锚点时清掉日志区的高亮
+    // 激活刻度变化（日志区滚动联动）→ 刻度自动滚入本条可视区。
+    // 手动 scrollTo 而非 scrollIntoView：后者会连带滚动所有可滚祖先（日志区被带着滚）。
     useEffect(() => {
-        if (anchors.length === 0 || !pathVisible) onHoverAnchor?.(null);
-    }, [anchors.length, pathVisible, onHoverAnchor]);
+        const scroller = scrollRef.current;
+        if (!scroller || activeIndex === null) return;
+        const node = scroller.querySelector<HTMLDivElement>(`[data-node-index="${activeIndex}"]`);
+        if (!node) return;
+        const left = node.offsetLeft;
+        const visible = left >= scroller.scrollLeft
+            && left + node.offsetWidth <= scroller.scrollLeft + scroller.clientWidth;
+        if (!visible) {
+            scroller.scrollTo({
+                left: left - scroller.clientWidth / 2 + node.offsetWidth / 2,
+                behavior: 'smooth',
+            });
+        }
+    }, [activeIndex]);
 
-    if (!pathVisible || anchors.length === 0) return null;
-
-    /** 悬停节点：按节点实时视口坐标记录预览位置（向左展开，避免超出右缘），并通知日志区高亮 */
+    /** 悬停刻度：预览卡自刻度上方弹出，左右 clamp 在面板内 */
     const handleNodeEnter = (event: React.MouseEvent<HTMLButtonElement>, anchor: JumpAnchor, order: number) => {
-        const rect = event.currentTarget.getBoundingClientRect();
-        setPreview({
-            anchor,
-            order,
-            x: previewLeftFor(rect.left),
-            y: rect.top - 6,
-        });
+        const wrap = wrapRef.current;
+        if (wrap) {
+            const nodeRect = event.currentTarget.getBoundingClientRect();
+            const wrapRect = wrap.getBoundingClientRect();
+            const center = nodeRect.left - wrapRect.left + nodeRect.width / 2;
+            const left = Math.min(
+                Math.max(8, center - PREVIEW_WIDTH / 2),
+                Math.max(8, wrapRect.width - PREVIEW_WIDTH - 8),
+            );
+            setPreview({anchor, order, left});
+        }
         onHoverAnchor?.(anchor.index);
     };
 
@@ -116,25 +108,26 @@ export function MessageJumpBar({
         onHoverAnchor?.(null);
     };
 
-    // Portal 到 body：fixed 定位只认视口，不受任何祖先 transform/backdrop-filter 影响
-    return createPortal(
-        <>
-            {/* 悬浮竖条：贴日志面板右缘内侧（右侧数据由 LogViewer 实测） */}
-            <div
-                className="fixed top-1/2 -translate-y-1/2 z-40 flex rounded-full border border-border/50 bg-background/85 backdrop-blur-sm shadow-md px-0.5 py-2"
-                style={{right: railRight}}
-                data-message-jumpbar
-            >
-                <div className="flex flex-col items-center gap-1">
-                    {/* 总数徽标 */}
-                    <span
-                        className="flex items-center gap-0.5 text-[9px] text-muted-foreground select-none shrink-0 pb-0.5 border-b border-border/40"
-                        title={`共 ${anchors.length} 条用户消息`}
-                    >
-                        <User className="h-2 w-2"/>
-                        {anchors.length > 99 ? '99+' : anchors.length}
-                    </span>
+    if (anchors.length === 0) return null;
 
+    return (
+        <div
+            ref={wrapRef}
+            className="relative flex items-center gap-2.5 border-t border-border/40 bg-muted/20 px-2.5 py-1 shrink-0"
+            data-message-jumpbar
+        >
+            {/* 计数徽标（固定在最左，不随刻度滚动） */}
+            <span
+                className="flex items-center gap-1 text-[10px] text-muted-foreground select-none shrink-0"
+                title={`共 ${anchors.length} 条用户消息`}
+            >
+                <User className="h-2.5 w-2.5"/>
+                {anchors.length > 99 ? '99+' : anchors.length}
+            </span>
+
+            {/* 刻度区：消息多时内部横向滚动（全局细滚动条样式接管） */}
+            <div ref={scrollRef} className="flex-1 min-w-0 overflow-x-auto overflow-y-hidden">
+                <div className="flex items-end gap-1 h-5 w-max px-0.5">
                     {anchors.map((anchor, i) => {
                         const isActive = activeIndex === anchor.index;
                         return (
@@ -144,14 +137,18 @@ export function MessageJumpBar({
                                     onMouseEnter={(e) => handleNodeEnter(e, anchor, i)}
                                     onMouseLeave={handleNodeLeave}
                                     aria-label={`跳转到第 ${i + 1} 条用户消息`}
-                                    className={cn(
-                                        'flex items-center justify-center rounded-full text-[9px] font-mono transition-all',
-                                        isActive
-                                            ? 'h-5 w-5 bg-blue-500/25 text-blue-600 dark:text-blue-400 border border-blue-500/50 shadow-sm shadow-blue-500/20'
-                                            : 'h-4 w-4 text-muted-foreground/70 border border-border/60 hover:h-5 hover:w-5 hover:bg-accent hover:text-foreground hover:border-border',
-                                    )}
+                                    title={`第 ${i + 1} 条用户消息`}
+                                    className="group flex h-5 w-2.5 items-end justify-center rounded-sm hover:bg-accent/60 transition-colors"
                                 >
-                                    {i + 1}
+                                    {/* 刻度线：激活态加高变蓝，悬停加高反馈点击区 */}
+                                    <span
+                                        className={cn(
+                                            'w-1 rounded-full transition-all',
+                                            isActive
+                                                ? 'h-4 bg-blue-500 shadow-sm shadow-blue-500/30'
+                                                : 'h-2 bg-muted-foreground/40 group-hover:h-3.5 group-hover:bg-muted-foreground',
+                                        )}
+                                    />
                                 </button>
                             </div>
                         );
@@ -159,12 +156,11 @@ export function MessageJumpBar({
                 </div>
             </div>
 
-            {/* 悬停预览卡：按节点实时坐标 fixed 定位（挂在竖条 overflow 容器外，
-                否则会被裁剪）；内容即目标消息，帮助确认是否跳转到这里 */}
+            {/* 悬停预览卡：自刻度上方弹出（挂在横向滚动层外避免被裁剪） */}
             {preview && (
                 <div
-                    className="fixed z-50 w-56 max-w-[50vw] rounded-lg border border-border/70 bg-background shadow-lg p-2.5"
-                    style={{left: preview.x, top: preview.y}}
+                    className="absolute bottom-full z-20 mb-1.5 w-56 max-w-[50vw] rounded-lg border border-border/70 bg-background shadow-lg p-2.5"
+                    style={{left: preview.left}}
                 >
                     <div className="flex items-center gap-1.5 mb-1">
                         <span className="flex items-center gap-1 rounded px-1 py-px text-[9px] font-medium bg-blue-500/15 text-blue-600 dark:text-blue-400">
@@ -183,7 +179,6 @@ export function MessageJumpBar({
                     <p className="mt-1 text-[9px] text-muted-foreground">点击定位到该消息</p>
                 </div>
             )}
-        </>,
-        document.body,
+        </div>
     );
 }

@@ -23,9 +23,13 @@ import {
     DEFAULT_FONT_ZH,
     EN_FONT_OPTIONS,
     ZH_FONT_OPTIONS,
+    familyOfSystemValue,
     firstQuotedFamily,
     isFontInstalled,
+    stackForFamily,
+    systemFontValue,
 } from '../../lib/font-options';
+import {useSystemFonts} from '../../hooks/use-system-fonts';
 import {PET_FORMS, PetAvatar} from '../mascot/pets';
 import {useAppStore} from '../../stores/app-store';
 import {Input} from '../ui/input';
@@ -245,6 +249,68 @@ export function AppearanceTab() {
     );
 }
 
+/**
+ * 字体下拉（推荐 + 系统字体 + 自定义三段）。
+ * option value 约定：内置选项 = 完整字体栈；系统字体 = 'sys:' 前缀 + 族名；
+ * 自定义 = 哨兵（选中仅切换输入框语义，不改栈）。
+ * 系统字体项以自身字体渲染（所见即所得）；内置项沿用 canvas 安装检测（未安装禁用）。
+ */
+function FontSelect({t, value, onChange, builtinOptions, builtinInstalled, builtinDefaultKey, systemFonts, onPointerDown}: {
+    t: (key: string) => string;
+    value: string;
+    onChange: (stack: string) => void;
+    builtinOptions: ReadonlyArray<{labelKey: string; value: string}>;
+    builtinInstalled: boolean[];
+    /** 该内置项永不因未安装被禁用（"系统默认"类兜底项） */
+    builtinDefaultKey: string;
+    systemFonts: string[];
+    onPointerDown?: React.PointerEventHandler<HTMLSelectElement>;
+}) {
+    const builtinMatch = builtinOptions.find(o => o.value === value);
+    /** 回显：内置未命中时，栈首族名若在系统组中 → 选中对应系统项，否则显示"自定义" */
+    const family = firstQuotedFamily(value);
+    const sysMatch = !builtinMatch && family !== null && systemFonts.includes(family)
+        ? systemFontValue(family)
+        : null;
+    const selectValue = builtinMatch ? builtinMatch.value : (sysMatch ?? CUSTOM_FONT_VALUE);
+
+    return (
+        <select
+            value={selectValue}
+            onPointerDown={onPointerDown}
+            onChange={(e) => {
+                const v = e.target.value;
+                if (v === CUSTOM_FONT_VALUE) return;
+                const f = familyOfSystemValue(v);
+                onChange(f !== null ? stackForFamily(f) : v);
+            }}
+            className={SELECT_CLASS}
+        >
+            <optgroup label={t('settings.appearance.fontGroupRecommended')}>
+                {builtinOptions.map((opt, i) => (
+                    <option
+                        key={opt.value}
+                        value={opt.value}
+                        disabled={!builtinInstalled[i] && opt.labelKey !== builtinDefaultKey}
+                    >
+                        {t(opt.labelKey)}{!builtinInstalled[i] ? t('settings.appearance.fontNotInstalled') : ''}
+                    </option>
+                ))}
+            </optgroup>
+            {systemFonts.length > 0 && (
+                <optgroup label={t('settings.appearance.fontGroupSystem')}>
+                    {systemFonts.map(f => (
+                        <option key={f} value={systemFontValue(f)} style={{fontFamily: stackForFamily(f)}}>
+                            {f}
+                        </option>
+                    ))}
+                </optgroup>
+            )}
+            <option value={CUSTOM_FONT_VALUE}>{t('settings.appearance.fontCustom')}</option>
+        </select>
+    );
+}
+
 /** 字体页签：字体族/字号 + 字体颜色/字重/光标（对齐 dsh-wallpaper-engine「字体」页签） */
 export function FontTab() {
     const {t} = useTranslation();
@@ -255,10 +321,16 @@ export function FontTab() {
     const setFontSize = useAppStore(s => s.setFontSize);
     const fontColor = useAppStore(s => s.ui.fontColor);
     const setFontColor = useAppStore(s => s.setFontColor);
+    /** 本机系统字体（桌面版；Web 模式为空数组 → 下拉仅内置 + 自定义）。
+     *  refresh：枚举受 transient activation 约束时，在下拉 pointerdown 手势里重试 */
+    const {fonts: systemFonts, refresh: refreshSystemFonts} = useSystemFonts();
 
-    // 当前字体栈命中内置选项时取该选项，否则视为自定义（下拉显示"自定义"）
-    const zhMatch = ZH_FONT_OPTIONS.find(o => o.value === fontFamilyZh);
-    const enMatch = EN_FONT_OPTIONS.find(o => o.value === fontFamilyEn);
+    // 内置组已展示的字体族（首个带引号族名）在系统组中剔除，避免两组重复
+    const zhBuiltinFamilies = useMemo(() => new Set(ZH_FONT_OPTIONS.map(o => firstQuotedFamily(o.value))), []);
+    const enBuiltinFamilies = useMemo(() => new Set(EN_FONT_OPTIONS.map(o => firstQuotedFamily(o.value))), []);
+    const zhSystemFonts = useMemo(() => systemFonts.filter(f => !zhBuiltinFamilies.has(f)), [systemFonts, zhBuiltinFamilies]);
+    const enSystemFonts = useMemo(() => systemFonts.filter(f => !enBuiltinFamilies.has(f)), [systemFonts, enBuiltinFamilies]);
+
     /** 各内置字体栈的本机可用性（挂载时检测一次） */
     const zhInstalled = useMemo(() => ZH_FONT_OPTIONS.map(o => isFontInstalled(firstQuotedFamily(o.value) ?? '')), []);
     const enInstalled = useMemo(() => EN_FONT_OPTIONS.map(o => isFontInstalled(firstQuotedFamily(o.value) ?? '')), []);
@@ -267,28 +339,20 @@ export function FontTab() {
         <div className="space-y-4">
             <section>
                 <SectionTitle title={t('settings.appearance.fontZh')}/>
-                <select
-                    value={zhMatch ? zhMatch.value : CUSTOM_FONT_VALUE}
-                    onChange={(e) => {
-                        if (e.target.value !== CUSTOM_FONT_VALUE) setFontFamily(e.target.value, fontFamilyEn);
-                    }}
-                    className={SELECT_CLASS}
-                >
-                    {ZH_FONT_OPTIONS.map((opt, i) => (
-                        <option
-                            key={opt.value}
-                            value={opt.value}
-                            disabled={!zhInstalled[i] && opt.labelKey !== 'settings.appearance.fontSystemDefault'}
-                        >
-                            {t(opt.labelKey)}{!zhInstalled[i] ? t('settings.appearance.fontNotInstalled') : ''}
-                        </option>
-                    ))}
-                    <option value={CUSTOM_FONT_VALUE}>{t('settings.appearance.fontCustom')}</option>
-                </select>
+                <FontSelect
+                    t={t}
+                    value={fontFamilyZh}
+                    builtinOptions={ZH_FONT_OPTIONS}
+                    builtinInstalled={zhInstalled}
+                    builtinDefaultKey="settings.appearance.fontSystemDefault"
+                    systemFonts={zhSystemFonts}
+                    onPointerDown={refreshSystemFonts}
+                    onChange={(stack) => setFontFamily(stack, fontFamilyEn)}
+                />
                 {/* 自定义字体栈输入：始终显示（内置选中时为空占位，直接输入即切换自定义） */}
                 <Input
                     className="mt-2"
-                    value={zhMatch ? '' : fontFamilyZh}
+                    value={ZH_FONT_OPTIONS.some(o => o.value === fontFamilyZh) ? '' : fontFamilyZh}
                     placeholder={t('settings.appearance.fontCustomPlaceholder')}
                     onChange={(e) => {
                         if (e.target.value.trim()) setFontFamily(e.target.value, fontFamilyEn);
@@ -298,27 +362,19 @@ export function FontTab() {
 
             <section>
                 <SectionTitle title={t('settings.appearance.fontEn')}/>
-                <select
-                    value={enMatch ? enMatch.value : CUSTOM_FONT_VALUE}
-                    onChange={(e) => {
-                        if (e.target.value !== CUSTOM_FONT_VALUE) setFontFamily(fontFamilyZh, e.target.value);
-                    }}
-                    className={SELECT_CLASS}
-                >
-                    {EN_FONT_OPTIONS.map((opt, i) => (
-                        <option
-                            key={opt.value}
-                            value={opt.value}
-                            disabled={!enInstalled[i] && opt.labelKey !== 'settings.appearance.fontSystemUi'}
-                        >
-                            {t(opt.labelKey)}{!enInstalled[i] ? t('settings.appearance.fontNotInstalled') : ''}
-                        </option>
-                    ))}
-                    <option value={CUSTOM_FONT_VALUE}>{t('settings.appearance.fontCustom')}</option>
-                </select>
+                <FontSelect
+                    t={t}
+                    value={fontFamilyEn}
+                    builtinOptions={EN_FONT_OPTIONS}
+                    builtinInstalled={enInstalled}
+                    builtinDefaultKey="settings.appearance.fontSystemUi"
+                    systemFonts={enSystemFonts}
+                    onPointerDown={refreshSystemFonts}
+                    onChange={(stack) => setFontFamily(fontFamilyZh, stack)}
+                />
                 <Input
                     className="mt-2"
-                    value={enMatch ? '' : fontFamilyEn}
+                    value={EN_FONT_OPTIONS.some(o => o.value === fontFamilyEn) ? '' : fontFamilyEn}
                     placeholder={t('settings.appearance.fontCustomPlaceholder')}
                     onChange={(e) => {
                         if (e.target.value.trim()) setFontFamily(fontFamilyZh, e.target.value);

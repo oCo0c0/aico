@@ -49,6 +49,9 @@ import {
     FolderMinus,
     FolderPlus,
     PanelRightOpen,
+    Eye,
+    Copy,
+    FileDown,
 } from 'lucide-react';
 import {Button} from '../components/ui/button';
 import {Card, CardContent} from '../components/ui/card';
@@ -58,7 +61,8 @@ import {LogViewer} from '../components/LogViewer';
 import {ChatInputBox} from '../components/ChatInputBox';
 import WorkspacePanel from '../components/WorkspacePanel';
 import {FloatingSidePanel} from '../components/FloatingSidePanel';
-import {deliverableFilesFromMessages} from '../utils/agent-log-parse';
+import {deliverableFilesFromMessages, toLogMessages} from '../utils/agent-log-parse';
+import {ContextMenu, type ContextMenuState} from '../components/ui/context-menu';
 import {groupExecutionsByWorkspace} from '../utils/agent-workspace-groups';
 import {dispatchChatCommand} from '../utils/command-dispatch';
 import {useParsedLogs} from '../hooks/useParsedLogs';
@@ -83,6 +87,9 @@ function effectiveRequirementText(req: SavedRequirement): string {
 
 /** 回复消息长度上限（与服务端 /reply 的 400 校验保持一致） */
 const MAX_REPLY_CHARS = 10000;
+
+/** 「上次最后打开的任务」所在工作区分组的记忆键（值为分组 key：workspacePath 或 '__none__'） */
+const LAST_OPEN_GROUP_KEY = 'ai-workbench-agent-exec-group';
 
 /** 已保存工作区（轻量） */
 interface SavedWorkspaceLite {
@@ -176,6 +183,8 @@ export default function AgentExecutionPage() {
     // 创建弹窗
     const [showCreateDialog, setShowCreateDialog] = useState(false);
     const dialogRef = useRef<HTMLDialogElement>(null);
+    /** 新建执行时继承当前会话上下文（fork：原需求 + 对话纪要注入新执行） */
+    const [forkContext, setForkContext] = useState(false);
 
     // 工作区预览侧边栏（内嵌 WorkspacePanel，跟随当前任务的项目空间）
     const [showWsPanel, setShowWsPanel] = useState(false);
@@ -191,7 +200,9 @@ export default function AgentExecutionPage() {
     const [wsPanelWidth, setWsPanelWidth] = useState(720);
 
     // 历史列表分组折叠（key 为 workspacePath，undefined 表示无工作空间组）
-    const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+    // 工作区分组展开状态：默认全折叠，仅展开「上次最后打开的任务」所在分组
+    // （localStorage 记忆 loadDetail 过的最后执行；无记忆回退最近创建的执行分组）
+    const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
     // 添加工作空间失败提示（成功由左侧新分组自证，无需提示）
     const [wsNotice, setWsNotice] = useState<string | null>(null);
 
@@ -294,6 +305,10 @@ export default function AgentExecutionPage() {
             if (data.contextUsage) setContextUsage(id, data.contextUsage);
             // 记录当前活跃执行
             setActiveAgentExecution(id);
+            // 记忆「最后打开的任务」所在分组：下次进入页面时仅展开该分组（其余折叠）
+            try {
+                localStorage.setItem(LAST_OPEN_GROUP_KEY, data.workspacePath || '__none__');
+            } catch { /* 写入失败不影响打开 */ }
         } catch (err) {
             console.error('[AgentExec] loadDetail error:', err);
         }
@@ -340,6 +355,10 @@ export default function AgentExecutionPage() {
         setWsManualOpen(false);
         setManualWorkspacePath('');
         if (presetWorkspacePath) setWorkspacePath(presetWorkspacePath);
+        // 继承当前会话：默认关（每次打开重置——上次的选择不代表这次的意图），
+        // 工作区默认带当前执行的（fork 场景延续同一项目空间）
+        setForkContext(false);
+        if (!presetWorkspacePath && detail?.workspacePath) setWorkspacePath(detail.workspacePath);
         setShowCreateDialog(true);
         // 打开即刷新：keep-alive 常驻页的需求/工作区列表只在首次挂载拉过一次，
         // 用户在需求页新保存的需求要即时出现在「已保存需求」下拉里
@@ -385,13 +404,30 @@ export default function AgentExecutionPage() {
     );
 
     const toggleGroup = (key: string) => {
-        setCollapsedGroups((prev) => {
+        setExpandedGroups((prev) => {
             const next = new Set(prev);
             if (next.has(key)) next.delete(key);
             else next.add(key);
             return next;
         });
     };
+
+    // 分组展开初始化（仅首次加载执行一次，之后手动展开/折叠自由不受干扰）：
+    // 展开「上次最后打开的任务」所在分组；无记忆或该分组已不存在（工作区被移除等）
+    // 时回退到最近创建的执行所在分组（history 按创建时间降序，[0] 即最新）
+    const groupInitRef = useRef(false);
+    useEffect(() => {
+        if (groupInitRef.current || groupedHistory.length === 0) return;
+        groupInitRef.current = true;
+        let key: string | null = null;
+        try {
+            key = localStorage.getItem(LAST_OPEN_GROUP_KEY);
+        } catch { /* 隐私模式等读取失败按无记忆处理 */ }
+        if (!key || !groupedHistory.some((g) => (g.path || '__none__') === key)) {
+            key = history[0] ? (history[0].workspacePath || '__none__') : null;
+        }
+        setExpandedGroups(key ? new Set([key]) : new Set());
+    }, [groupedHistory, history]);
 
     // 点击空白处关闭工作空间下拉
     useEffect(() => {
@@ -407,6 +443,25 @@ export default function AgentExecutionPage() {
 
     const handleCreate = async () => {
         if (!workspacePath) return;
+
+        // 继承当前会话：走 fork 端点（服务端拼原需求 + 对话纪要），需求区输入忽略
+        if (forkContext && activeId) {
+            try {
+                const res = await apiPost<{ executionId: string }>(`/agent-execution/${activeId}/fork`, {
+                    workspacePath,
+                });
+                closeCreateDialog();
+                setDocPaths([]);
+                setDocInput('');
+                await loadDetail(res.executionId);
+                loadHistory();
+                loadWorkspaceHistory();
+            } catch (err) {
+                console.error('创建失败:', err);
+                notifyError(`继承会话创建失败：${err instanceof Error ? err.message : String(err)}`);
+            }
+            return;
+        }
 
         let requirementText = '';
         let requirementId = '';
@@ -571,8 +626,8 @@ export default function AgentExecutionPage() {
         }
     };
 
-    const handleDelete = async (id: string, status: ExecutionStatus, e: React.MouseEvent) => {
-        e.stopPropagation();
+    const handleDelete = async (id: string, status: ExecutionStatus, e?: React.MouseEvent) => {
+        e?.stopPropagation();
 
         // 运行中的执行不允许直接删除
         if (status === 'running') return;
@@ -603,6 +658,118 @@ export default function AgentExecutionPage() {
         } catch (err) {
             console.error('新会话创建失败:', err);
         }
+    };
+
+    /** 复制文本到剪贴板（失败静默） */
+    const copyText = async (text: string) => {
+        try {
+            await navigator.clipboard.writeText(text);
+        } catch { /* 忽略 */ }
+    };
+
+    /** 在系统文件管理器中打开执行的工作区目录 */
+    const handleRevealWorkspace = async (workspacePath: string) => {
+        if (!workspacePath) return;
+        try {
+            await apiPost('/workspace/reveal', {path: workspacePath});
+        } catch {
+            // 目录不存在等：静默（无全局 toast 通道）
+        }
+    };
+
+    /** 导出执行日志为 Markdown（活跃执行用已加载 detail，其他执行现拉一次） */
+    const handleExportExecution = async (exec: AgentExecutionSummary) => {
+        try {
+            let logs: string[];
+            if (exec.id === activeId && detail) {
+                logs = detail.logs;
+            } else {
+                const d = await apiGet<AgentExecutionDetail>(`/agent-execution/${exec.id}/detail`);
+                logs = d.logs;
+            }
+            const messages = toLogMessages(logs);
+            const lines: string[] = [
+                `# ${exec.requirementNumber ? `${exec.requirementNumber} ` : ''}${exec.requirementTitle || '未命名需求'}`,
+                '',
+                `- **执行 ID**：${exec.id}`,
+                `- **状态**：${exec.status}`,
+                `- **创建时间**：${new Date(exec.createdAt).toLocaleString()}`,
+                `- **工作区**：${exec.workspacePath || '-'}`,
+                '',
+                '---',
+                '',
+            ];
+            for (const m of messages) {
+                const ts = m.timestamp ? `*(${new Date(m.timestamp).toLocaleTimeString()})* ` : '';
+                switch (m.kind) {
+                    case 'user':
+                        lines.push(`## 🧑 用户`, '', ts + m.content, '');
+                        break;
+                    case 'assistant':
+                        lines.push(`## 🤖 答复`, '', ts + m.content, '');
+                        break;
+                    case 'output':
+                        lines.push(m.content, '');
+                        break;
+                    case 'thinking':
+                        lines.push(`<details><summary>💭 思考过程</summary>`, '', m.content, '', `</details>`, '');
+                        break;
+                    case 'tool':
+                        lines.push(`> 🔧 **工具** ${m.tool?.name ?? ''}${m.tool?.input ? `：${m.tool.input.split('\n')[0].slice(0, 80)}` : ''}`);
+                        break;
+                    case 'tool_use':
+                    case 'tool_result':
+                        // 原始 tool_use/tool_result 行已由解析层合并成 tool 行，跳过
+                        break;
+                    case 'error':
+                        lines.push(`> ❌ ${m.content}`, '');
+                        break;
+                    case 'warning':
+                        lines.push(`> ⚠️ ${m.content}`, '');
+                        break;
+                }
+            }
+            const blob = new Blob([lines.join('\n')], {type: 'text/markdown;charset=utf-8'});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            const safeName = (exec.requirementTitle || exec.id).slice(0, 40).replace(/[\\/:*?"<>|]/g, '_');
+            a.download = `执行日志-${safeName}-${exec.id.slice(0, 8)}.md`;
+            a.click();
+            URL.revokeObjectURL(url);
+        } catch (err) {
+            console.error('[AgentExec] export error:', err);
+        }
+    };
+
+    /** 右键菜单状态（执行历史项） */
+    const [execContextMenu, setExecContextMenu] = useState<ContextMenuState | null>(null);
+
+    /** 打开执行历史右键菜单 */
+    const openExecContextMenu = (e: React.MouseEvent, exec: AgentExecutionSummary) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setExecContextMenu({
+            x: e.clientX,
+            y: e.clientY,
+            items: [
+                {label: '打开执行', icon: Eye, onClick: () => void loadDetail(exec.id)},
+                {label: '导出执行日志', icon: FileDown, onClick: () => void handleExportExecution(exec)},
+                ...(exec.workspacePath
+                    ? [{label: '在资源管理器中打开工作区', icon: FolderOpen, onClick: () => void handleRevealWorkspace(exec.workspacePath)}]
+                    : []),
+                'separator',
+                {label: '复制执行 ID', icon: Copy, onClick: () => void copyText(exec.id)},
+                'separator',
+                {
+                    label: '删除执行…',
+                    icon: Trash2,
+                    danger: true,
+                    disabled: exec.status === 'running',
+                    onClick: () => void handleDelete(exec.id, exec.status),
+                },
+            ],
+        });
     };
 
     // 监听 WebSocket CustomEvent，实时更新 detail 状态（不依赖轮询）
@@ -835,7 +1002,7 @@ export default function AgentExecutionPage() {
 
                     {groupedHistory.map((group) => {
                         const groupKey = group.path || '__none__';
-                        const collapsed = collapsedGroups.has(groupKey);
+                        const collapsed = !expandedGroups.has(groupKey);
                         return (
                             <div key={groupKey}>
                                 {/* 分组头：项目名 + 数量 + 折叠 + 新建（预填该项目空间） */}
@@ -887,6 +1054,7 @@ export default function AgentExecutionPage() {
                                     <div
                                         key={exec.id}
                                         onClick={() => loadDetail(exec.id)}
+                                        onContextMenu={(e) => openExecContextMenu(e, exec)}
                                         className={cn(
                                             'group flex items-start gap-2 px-3 py-2.5 pl-5 cursor-pointer border-b border-border/50 transition-colors',
                                             activeId === exec.id
@@ -1002,7 +1170,6 @@ export default function AgentExecutionPage() {
                                 emptyText={isRunning ? 'Agent正在执行...' : '等待执行...'}
                                 onClear={() => activeId && setAgentExecutionLogs(activeId, [])}
                                 showJumpBar
-                                jumpBarPaths={['/agent-execution']}
                             />
                         </div>
                     )}
@@ -1218,6 +1385,27 @@ export default function AgentExecutionPage() {
                 <div className="bg-background border border-border rounded-lg shadow-xl w-[480px] p-6 space-y-4 max-h-[85vh] overflow-y-auto">
                     <h2 className="text-sm font-semibold">新建 Agent 执行</h2>
 
+                    {/* 继承当前会话上下文（存在活跃执行且有日志时提供）：
+                        长会话上下文快满时「带着进展开新会话」——服务端 fork 端点
+                        把原需求 + 对话纪要（剔除 thinking/工具正文，≤12k）注入新执行 */}
+                    {activeId && detail && detail.logs && detail.logs.length > 0 && (
+                        <label className="flex items-start gap-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3 cursor-pointer select-none">
+                            <input
+                                type="checkbox"
+                                checked={forkContext}
+                                onChange={(e) => setForkContext(e.target.checked)}
+                                className="mt-0.5 accent-primary"
+                            />
+                            <span className="text-xs leading-relaxed">
+                                <span className="font-medium">继承当前会话上下文</span>
+                                <span className="block text-muted-foreground/80 mt-0.5">
+                                    新执行将带上「{detail.requirementTitle || '当前会话'}」的需求与对话纪要，
+                                    Agent 在已有进展的基础上继续工作（适合上下文快满时换新会话）
+                                </span>
+                            </span>
+                        </label>
+                    )}
+
                     {/* 工作空间（必选） */}
                     <div>
                         <label className="block text-xs font-medium text-muted-foreground mb-1.5">
@@ -1357,11 +1545,12 @@ export default function AgentExecutionPage() {
                         )}
                     </div>
 
-                    {/* 需求（可选） */}
-                    <div>
+                    {/* 需求（可选；继承当前会话时禁用——上下文以当前会话的需求为准） */}
+                    <div className={cn('transition-opacity', forkContext && activeId && 'opacity-50 pointer-events-none')}>
                         <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                            需求文档 <span
-                            className="text-muted-foreground/60">（可选，也可创建后在下方消息框补充详细信息）</span>
+                            需求文档 {forkContext && activeId
+                                ? <span className="text-primary/70">（继承当前会话时使用原会话需求）</span>
+                                : <span className="text-muted-foreground/60">（可选，也可创建后在下方消息框补充详细信息）</span>}
                         </label>
                         <div className="grid grid-cols-2 gap-2 mb-2">
                             <button
@@ -1509,11 +1698,16 @@ export default function AgentExecutionPage() {
                             disabled={!workspacePath}
                         >
                             <Sparkles className="h-3.5 w-3.5 mr-1.5"/>
-                            创建
+                            {forkContext && activeId ? '创建（继承会话）' : '创建'}
                         </Button>
                     </div>
                 </div>
             </dialog>
+
+            {/* 执行历史右键菜单（Portal 到 body） */}
+            {execContextMenu && (
+                <ContextMenu state={execContextMenu} onClose={() => setExecContextMenu(null)}/>
+            )}
 
             {/* 工具权限确认弹框（agent 执行中 canUseTool 触发）——队列逐个确认。
                 注意：旧实现的"仅关闭不决策"会让后端挂到超时，关闭按钮现在等价于拒绝 */}

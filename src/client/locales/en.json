@@ -878,6 +878,8 @@
       "fontNotoSansSC": "Noto Sans SC",
       "fontSystemDefault": "System Default",
       "fontNotInstalled": " (not installed)",
+      "fontGroupRecommended": "Recommended",
+      "fontGroupSystem": "System Fonts",
       "notifications": "Task Notifications",
       "notificationsDesc": "Show a system notification when a task succeeds or fails",
       "notificationsOn": "On",

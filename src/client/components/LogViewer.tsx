@@ -13,15 +13,15 @@
  *   工具栏：标题 / 实时绿点 / 消息计数 / 复制全部 / 清空
  *   智能自动滚动（stick-to-bottom）：贴底跟随；向上滚暂停并浮出「回到底部」按钮；
  *   向下滚立即重新跟随（流式输出下内容增长快于手动滚动，靠“滚回底部”恢复必失败）
- *   快速跳转栏（showJumpBar）：每条用户消息一个锚点节点，点击定位、滚动联动高亮
+ *   快速跳转栏（showJumpBar）：面板底部的横向刻度条，每条用户消息一个刻度，
+ *   点击定位、滚动联动高亮、悬停预览（详见 MessageJumpBar）
  */
 
-import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Copy, Check, Trash2, Terminal, ChevronDown, ChevronUp, ArrowDown} from 'lucide-react';
 import {cn} from '../lib/utils';
 import {LogMessage, type LogMessageData} from './LogMessage';
 import {MessageJumpBar, type JumpAnchor} from './MessageJumpBar';
-import {railRightFor} from '../lib/jumpbar-geometry';
 import {useStickToBottom} from '../hooks/useStickToBottom';
 
 const OUTPUT_PER_GROUP = 15;
@@ -41,9 +41,6 @@ interface LogViewerProps {
     className?: string;
     /** 显示用户消息快速跳转栏（默认关闭） */
     showJumpBar?: boolean;
-    /** 跳转栏可见的页面路径前缀：keep-alive 下隐藏页面的 Portal 内容不会随祖先隐藏，
-     *  必须按路径显式限定，否则跳转栏会出现在所有页面上 */
-    jumpBarPaths?: string[];
     /** 日志滚动区底部内边距（px）：输入框悬浮在日志区上方时，让最后一条消息能滚出悬浮层遮挡 */
     bottomInset?: number;
 }
@@ -56,7 +53,6 @@ export function LogViewer({
                               isStreaming = false,
                               className,
                               showJumpBar = false,
-                              jumpBarPaths,
                               bottomInset = 0,
                           }: LogViewerProps) {
     const [copiedAll, setCopiedAll] = useState(false);
@@ -64,33 +60,6 @@ export function LogViewer({
     // ── 智能自动滚动（stick-to-bottom）：贴底跟随；向上滚暂停并浮出「回到底部」；
     // 向下滚立即重新跟随（实现与语义见 hooks/useStickToBottom.ts）──
     const {containerRef, showResume, pinnedRef, handlers, scrollToBottom, pin} = useStickToBottom<HTMLDivElement>(80);
-
-    /**
-     * 跳转栏右缘实测：竖条贴日志面板右缘内侧，需要「视口右侧到面板右缘」的距离。
-     * 用实测而不是写死：左侧菜单栏与列表都能拖拽调宽，右侧工作区面板还能开合，
-     * 任何常量都会错位。ResizeObserver 跟随尺寸变化，window resize 覆盖窗口缩放。
-     */
-    const rootRef = useRef<HTMLDivElement | null>(null);
-    const [jumpRailRight, setJumpRailRight] = useState(12);
-    useLayoutEffect(() => {
-        if (!showJumpBar) return;
-        const measure = () => {
-            const el = rootRef.current;
-            if (!el) return;
-            const rect = el.getBoundingClientRect();
-            // 竖条落在面板右内边距里（日志内容已有 pr-9 = 36px 预留），不遮正文
-            const next = railRightFor(window.innerWidth, rect.right);
-            setJumpRailRight((prev) => (prev === next ? prev : next));
-        };
-        measure();
-        const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
-        if (observer && rootRef.current) observer.observe(rootRef.current);
-        window.addEventListener('resize', measure);
-        return () => {
-            observer?.disconnect();
-            window.removeEventListener('resize', measure);
-        };
-    }, [showJumpBar]);
 
     // ── 快速跳转栏：用户消息锚点 ──
     const userAnchors = useMemo<JumpAnchor[]>(() => {
@@ -274,7 +243,6 @@ export function LogViewer({
 
     return (
         <div
-            ref={rootRef}
             className={cn('relative flex flex-col overflow-hidden rounded-lg border border-border/60 glass-card', className)}
         >
             {/* ═══ 工具栏 ═══ */}
@@ -318,13 +286,10 @@ export function LogViewer({
                 </div>
             </div>
 
-            {/* ═══ 日志内容（时间顺序；跳转栏开启时右侧预留竖条空间）═══ */}
+            {/* ═══ 日志内容（时间顺序）═══ */}
             <div
                 ref={containerRef}
-                className={cn(
-                    'flex-1 overflow-y-auto min-h-[120px]',
-                    showJumpBar && userAnchors.length > 0 ? 'py-3 pl-3 pr-9' : 'p-3',
-                )}
+                className="flex-1 overflow-y-auto min-h-[120px] p-3"
                 style={bottomInset > 0 ? {paddingBottom: bottomInset} : undefined}
                 onScroll={handleScroll}
                 onWheel={handlers.onWheel}
@@ -395,31 +360,30 @@ export function LogViewer({
                 )}
             </div>
 
-            {/* ═══ 回到底部悬浮按钮：脱离底部（翻阅历史）时出现，点击重新跟随 ═══ */}
+            {/* ═══ 回到底部悬浮按钮：脱离底部（翻阅历史）时出现，点击重新跟随 ═══
+                跳转底栏存在时抬高到其上方，避免叠压 */}
             {showResume && (
                 <button
                     onClick={pin}
-                    className="absolute bottom-3 right-6 z-10 flex items-center gap-1.5 rounded-full border border-border/60 bg-popover/90 px-3 py-1.5 text-xs font-medium shadow-apple-lg backdrop-blur-sm transition-colors hover:bg-popover"
+                    className={cn(
+                        'absolute right-6 z-10 flex items-center gap-1.5 rounded-full border border-border/60 bg-popover/90 px-3 py-1.5 text-xs font-medium shadow-apple-lg backdrop-blur-sm transition-colors hover:bg-popover',
+                        showJumpBar && userAnchors.length > 0 ? 'bottom-12' : 'bottom-3',
+                    )}
                 >
                     <ArrowDown className="h-3.5 w-3.5"/>
                     回到底部
                 </button>
             )}
 
-            {/* ═══ 快速跳转栏：贴本面板右缘的悬浮竖条 ═══
-                组件内部 Portal 到 document.body 并以 fixed 定位（垂直居中），
-                不随日志滚动、也不随页面滚动移动；水平位置由 jumpRailRight 实测传入
-                （左侧菜单/列表可拖拽调宽，写死左边距必然错位）。
-                注意不能改为容器内 absolute/fixed：glass-card 的 backdrop-filter
-                会劫持 fixed 定位基准，且页面滚动会把容器带出视口。 */}
-            {showJumpBar && (
+            {/* ═══ 快速跳转栏：面板固定底栏（横向刻度条）═══
+                作为面板布局的一部分渲染（工具栏/滚动区/本条三段），天然不超出
+                日志窗口边界；刻度多时组件内部横向滚动。 */}
+            {showJumpBar && userAnchors.length > 0 && (
                 <MessageJumpBar
                     anchors={userAnchors}
                     activeIndex={activeAnchor}
                     onJump={jumpToAnchor}
                     onHoverAnchor={setHoveredAnchor}
-                    visiblePaths={jumpBarPaths}
-                    railRight={jumpRailRight}
                 />
             )}
         </div>

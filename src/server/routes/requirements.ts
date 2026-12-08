@@ -14,6 +14,7 @@ import type {RequirementAgentFetchService, AgentFetchProgress} from '../services
 import {createAttachmentImageService} from '../services/ones-image-service.js';
 import type {MCPRegistryService} from '../services/mcp-registry-service.js';
 import {getErrorMessage} from '../utils/error-utils.js';
+import {revealInFileManager} from '../utils/reveal.js';
 import {mergeParsedIntoDescription} from '../utils/parse-merge.js';
 import {broadcast} from '../websocket.js';
 
@@ -172,6 +173,22 @@ export function createRequirementsRoutes(
             res.json({success: deleted});
         } catch (err) {
             res.status(500).json({code: 'STORE_ERROR', message: getErrorMessage(err)});
+        }
+    });
+
+    /**
+     * POST /api/requirements/saved/:id/reveal
+     * @description 在系统文件管理器中打开该需求的存储目录（~/.aico/requirements/<id>/）
+     * @param {string} id.path - 需求的唯一标识符
+     * @returns {{ success: boolean, dir: string }}
+     */
+    router.post('/saved/:id/reveal', (req, res) => {
+        try {
+            const dir = requirementStore.dirOf(req.params.id);
+            revealInFileManager(dir);
+            res.json({success: true, dir});
+        } catch (err) {
+            res.status(400).json({code: 'REVEAL_ERROR', message: getErrorMessage(err)});
         }
     });
 

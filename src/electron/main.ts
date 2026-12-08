@@ -21,6 +21,12 @@ import {fixPath} from './fix-path';
 import {buildServerStdio} from './server-stdio';
 import {overlayColorsFor} from './titlebar-theme';
 import {loadCloseBehavior, saveCloseBehavior} from './tray-settings';
+import {
+    isBoundsVisible,
+    loadWindowState,
+    saveWindowState,
+    type WindowState,
+} from './window-state';
 import {deliverTaskNotification, stopAttention, type TaskNotificationRequest} from './task-notification';
 import {setupUpdater} from './updater';
 import {findAvailablePort} from '../cli/port-finder';
@@ -127,9 +133,16 @@ function waitForServer(port: number, timeoutMs: number): Promise<void> {
 /** 创建主窗口 */
 function createWindow(url: string): void {
     const isWindows = process.platform === 'win32';
+    // 恢复上次窗口状态：位置不可见（拔掉外接显示器等）时回退默认居中，
+    // 大小与最大化标记仍可恢复
+    const saved = loadWindowState(settingsDir);
+    const visible =
+        saved !== null && isBoundsVisible(saved, screen.getAllDisplays().map((d) => d.bounds));
     win = new BrowserWindow({
-        width: 1440,
-        height: 900,
+        width: saved?.width ?? 1440,
+        height: saved?.height ?? 900,
+        // 无保存位置时省略 x/y → Electron 默认居中
+        ...(visible ? {x: saved!.x, y: saved!.y} : {}),
         minWidth: 960,
         minHeight: 600,
         show: false,
@@ -155,8 +168,48 @@ function createWindow(url: string): void {
             preload: path.join(__dirname, 'preload.js'),
         },
     });
-    win.once('ready-to-show', () => win?.show());
+    // 先 maximize 再 show：避免先显示正常尺寸再闪成最大化的视觉跳动
+    win.once('ready-to-show', () => {
+        if (saved?.maximized) win?.maximize();
+        win?.show();
+    });
+
+    // ---- 窗口状态记忆：拖动/缩放防抖落盘，关闭立即落盘 ----
+    // 存 getNormalBounds()：最大化状态下 getBounds() 是全屏矩形，直接存会把
+    // 「最大化」烘焙成占满屏幕的普通窗口（还原按钮行为错误）；正常矩形与
+    // 最大化标记分开存，下次先按正常矩形建窗再 maximize。
+    const captureWindowState = (): WindowState | null => {
+        if (!win || win.isDestroyed()) return null;
+        return {...win.getNormalBounds(), maximized: win.isMaximized()};
+    };
+    let stateSaveTimer: NodeJS.Timeout | null = null;
+    const flushWindowState = (): void => {
+        if (stateSaveTimer) {
+            clearTimeout(stateSaveTimer);
+            stateSaveTimer = null;
+        }
+        const state = captureWindowState();
+        if (state) saveWindowState(settingsDir, state);
+    };
+    const scheduleWindowStateSave = (): void => {
+        if (stateSaveTimer) clearTimeout(stateSaveTimer);
+        // Windows 上拖动/缩放期间 resize/move 高频触发，防抖避免写盘风暴
+        stateSaveTimer = setTimeout(() => {
+            stateSaveTimer = null;
+            const state = captureWindowState();
+            if (state) saveWindowState(settingsDir, state);
+        }, 500);
+    };
+    win.on('resize', scheduleWindowStateSave);
+    win.on('move', scheduleWindowStateSave);
+    // maximize/unmaximize 在部分平台不触发 resize/move，显式监听保证最大化标记及时落盘
+    win.on('maximize', scheduleWindowStateSave);
+    win.on('unmaximize', scheduleWindowStateSave);
     win.on('closed', () => {
+        if (stateSaveTimer) {
+            clearTimeout(stateSaveTimer);
+            stateSaveTimer = null;
+        }
         win = null;
     });
     // 任务完成通知的任务栏闪烁：用户回到窗口即停（与通知点击、托盘恢复同语义）
@@ -174,6 +227,9 @@ function createWindow(url: string): void {
     });
     // 关闭行为：tray=隐藏到托盘 / quit=直接退出 / ask=首次弹询问框（可记住选择）
     win.on('close', (e) => {
+        // 所有关闭路径（退出/托盘隐藏/询问框）先落盘窗口状态；quitting 路径
+        // （托盘退出、更新安装）不再走后面的逻辑，但状态同样需要保存
+        flushWindowState();
         if (quitting) return;
         const behavior = loadCloseBehavior(settingsDir);
         if (behavior === 'tray') {

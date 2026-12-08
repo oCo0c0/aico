@@ -906,6 +906,8 @@
       "fontNotoSansSC": "思源黑体 Noto Sans SC",
       "fontSystemDefault": "系统默认",
       "fontNotInstalled": "（未安装）",
+      "fontGroupRecommended": "推荐",
+      "fontGroupSystem": "系统字体",
       "notifications": "任务通知",
       "notificationsDesc": "任务执行成功或失败时弹出系统通知",
       "notificationsOn": "开启",

@@ -17,6 +17,7 @@ import {spawn} from 'child_process';
 import {WorkspaceService} from '../services/workspace-service.js';
 import {validateBody, validateWorkspacePath} from '../middleware/validation.js';
 import {getErrorMessage} from '../utils/error-utils.js';
+import {revealInFileManager} from '../utils/reveal.js';
 
 /** 文件夹选择器兜底超时：交互式对话框可合法占用很久，只防进程异常挂死 */
 const PICKER_TIMEOUT_MS = 10 * 60_000;
@@ -414,33 +415,15 @@ export function createWorkspaceRoutes(workspaceService: WorkspaceService): Route
      */
     router.post('/reveal', validateBody([{field: 'path', required: true, type: 'string'}]), (req, res) => {
         const target = String(req.body?.path ?? '').trim();
-        if (!target || !fs.existsSync(target)) {
-            res.status(400).json({code: 'PATH_NOT_FOUND', message: `路径不存在: ${target}`});
+        if (!target) {
+            res.status(400).json({code: 'PATH_NOT_FOUND', message: '路径不能为空'});
             return;
         }
         try {
-            const platform = process.platform;
-            if (platform === 'win32') {
-                const isDir = fs.statSync(target).isDirectory();
-                if (isDir) {
-                    spawn('explorer', [target], {detached: true, stdio: 'ignore'}).unref();
-                } else {
-                    // /select 参数含空格时 explorer 解析怪异：windowsVerbatimArguments + 手工引号
-                    spawn('explorer', [`/select,"${target}"`], {
-                        detached: true,
-                        stdio: 'ignore',
-                        windowsVerbatimArguments: true,
-                    }).unref();
-                }
-            } else if (platform === 'darwin') {
-                spawn('open', ['-R', target], {detached: true, stdio: 'ignore'}).unref();
-            } else {
-                const dir = fs.statSync(target).isDirectory() ? target : path.dirname(target);
-                spawn('xdg-open', [dir], {detached: true, stdio: 'ignore'}).unref();
-            }
+            revealInFileManager(target);
             res.json({success: true});
         } catch (err) {
-            res.status(500).json({code: 'REVEAL_ERROR', message: getErrorMessage(err)});
+            res.status(400).json({code: 'PATH_NOT_FOUND', message: getErrorMessage(err)});
         }
     });
 

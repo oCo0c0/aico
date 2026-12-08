@@ -24,9 +24,12 @@ export function buildTranscript(logs: string[], maxChars: number = DEFAULT_TRANS
         let text = log;
         try {
             const parsed = JSON.parse(log) as {type?: string; content?: string; toolName?: string};
+            // 内容空白的结构化行整行跳过（否则产出「用户：」「助手：」空骨架行，
+            // 拼接 trim 只能去掉空白，去不掉前缀标签）
+            const contentBlank = typeof parsed.content !== 'string' || parsed.content.trim() === '';
             switch (parsed.type) {
                 case 'user':
-                    text = `用户：${parsed.content ?? ''}`;
+                    text = contentBlank ? '' : `用户：${parsed.content}`;
                     break;
                 case 'tool_use':
                     text = `（工具调用：${parsed.toolName ?? 'Tool'}）`;
@@ -38,13 +41,14 @@ export function buildTranscript(logs: string[], maxChars: number = DEFAULT_TRANS
                 case 'output':
                 case 'info':
                 case 'system':
-                    text = `助手：${parsed.content ?? ''}`;
+                    text = contentBlank ? '' : `助手：${parsed.content}`;
                     break;
                 default:
-                    text = typeof parsed.content === 'string' ? `助手：${parsed.content}` : '';
+                    text = !contentBlank ? `助手：${parsed.content}` : '';
             }
         } catch {
-            text = `助手：${log}`;
+            // 纯文本行：空白行跳过（同结构化行的空白处理）
+            text = log.trim() ? `助手：${log}` : '';
         }
         if (text.trim()) lines.push(text.trim());
     }

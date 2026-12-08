@@ -122,6 +122,11 @@ export class RequirementStoreService {
 
     // === CRUD ===
 
+    /** 需求存储目录的绝对路径（供路由层 reveal 等；含 reqDir 同款路径安全校验） */
+    dirOf(id: string): string {
+        return this.reqDir(id);
+    }
+
     /** 列出所有已保存需求（按 savedAt 倒序） */
     list(): StoredRequirement[] {
         if (!fs.existsSync(this.rootDir)) return [];
