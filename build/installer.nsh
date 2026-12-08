@@ -1,6 +1,27 @@
 ; electron-builder NSIS 自定义脚本（buildResources/installer.nsh，安装器与卸载器编译均会 include）
 ;
-; customRemoveFiles：替换更新模式的默认删旧目录策略。
+; ── customInit / customUnInit：安装/卸载前自动结束所有 Aico 进程 ──
+;
+; 三类场景会产生存活的 aico.exe，让 NSIS 进程检测卡在「无法关闭应用程序」弹窗：
+; 1. 托盘实例：关闭行为选「最小化到托盘」（或询问框默认项）后点 X 只是隐藏窗口，
+;    主进程/服务端/孙进程全家存活——用户以为"已关闭"，安装却报占用（实机复现于 2.6.1 安装）；
+; 2. 孤儿孙进程：主进程退出握手偶发超时被强杀时，服务端派生的 bridge / pi RPC / MCP
+;    servers 孙进程（同为 aico.exe，ELECTRON_RUN_AS_NODE）孤儿化；
+; 3. 历史残留：异常退出遗留的僵尸进程。
+; 主流做法（VS Code 等）是安装器直接结束旧进程。taskkill /F /T /IM 按映像名清全部
+; aico.exe（含进程树）；无匹配进程时静默失败不影响流程。此宏在 .onInit（早于进程
+; 检测与文件复制）执行，与更新路径 updater.ts beforeInstall 的 taskkill 形成双保险。
+!macro customInit
+  nsExec::Exec 'taskkill /F /T /IM aico.exe'
+  Sleep 800
+!macroend
+
+!macro customUnInit
+  nsExec::Exec 'taskkill /F /T /IM aico.exe'
+  Sleep 800
+!macroend
+
+; ── customRemoveFiles：替换更新模式的默认删旧目录策略 ──
 ;
 ; 默认策略（uninstaller.nsh 的 ${isUpdated} 分支）用 un.atomicRMDir 把 $INSTDIR 逐文件
 ; Rename 到 $PLUGINSDIR\old-install 再整体删除——"原子"换升级失败时的回滚能力。但 NSIS
