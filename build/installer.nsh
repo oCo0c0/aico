@@ -14,6 +14,52 @@
 !macro customInit
   nsExec::Exec 'taskkill /F /T /IM aico.exe'
   Sleep 800
+
+  ; ── 存量坏卸载器绕坑（2.6.0 及更早 → 本版的更新必败）──
+  ; uninstallOldVersion 对旧卸载器【无条件传 --updated】（electron-builder 模板
+  ; "always pass --updated flag"），即手动安装也绕不过；而 2.6.0 的旧卸载器在
+  ; --updated 模式走 atomicRMDir 逐文件 Rename，node_modules 深路径（~238 字符）
+  ; + 临时目录前缀超 MAX_PATH → Rename 必败 → 重试 5 轮 → 弹「无法关闭应用程序」。
+  ; customRemoveFiles 修复只编译进【新】卸载器，管不到已装机器上的旧卸载器。
+  ; 对策：预删旧安装目录的 node_modules（RMDir /r 支持超长路径），旧卸载器只剩
+  ; 浅路径文件，Rename 不再超限 → 更新流程走通。全新安装无旧注册表项时为 no-op。
+  ; 目录来源：InstallLocation 优先（本机实测可能为空），空则从 UninstallString
+  ; （形如 "D:\dir\Uninstall aico.exe" /currentuser）剥引号后取父目录——
+  ; 手写 NSIS 扫描，不依赖模板宏（用户脚本 include 早于 installUtil.nsh，
+  ; GetInQuotes 等宏此处不可用）。
+  ReadRegStr $R0 SHCTX "${UNINSTALL_REGISTRY_KEY}" InstallLocation
+  ${If} $R0 == ""
+    ReadRegStr $R1 SHCTX "${UNINSTALL_REGISTRY_KEY}" UninstallString
+    ${If} $R1 != ""
+      StrCpy $R2 $R1 1
+      ${If} $R2 == '"'
+        StrCpy $R1 $R1 "" 1
+        StrCpy $R3 0
+      AdwFindQuoteLoop:
+        StrCpy $R2 $R1 1 $R3
+        StrCmp $R2 '"' AdwFindQuoteDone 0
+        StrCmp $R2 '' AdwFindQuoteDone 0
+        IntOp $R3 $R3 + 1
+        Goto AdwFindQuoteLoop
+      AdwFindQuoteDone:
+        StrCpy $R1 $R1 $R3
+        StrCpy $R3 -1
+      AdwFindParentLoop:
+        StrCpy $R2 $R1 1 $R3
+        StrCmp $R2 '\' AdwFindParentDone 0
+        StrCmp $R2 '' AdwFindParentDone 0
+        IntOp $R3 $R3 - 1
+        Goto AdwFindParentLoop
+      AdwFindParentDone:
+        StrCpy $R0 $R1 $R3
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R0 != ""
+    IfFileExists "$R0\node_modules\*.*" 0 +3
+      RMDir /r "$R0\node_modules"
+      Sleep 300
+  ${EndIf}
 !macroend
 
 !macro customUnInit
