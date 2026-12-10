@@ -329,6 +329,19 @@ export interface ContextUsage {
 }
 
 /**
+ * 模型 token 用量累计（引擎报告的原始拆分 + 服务端估算成本；成本闭环 v2）
+ */
+export interface TokenUsageView {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    /** 累计成本（USD；模型未配置定价时缺省） */
+    costUsd?: number;
+    updatedAt?: string;
+}
+
+/**
  * 全局应用状态接口
  * @description 定义整个应用的完整状态树及所有 action 方法。
  *              状态按业务模块划分为：需求、工作空间、计划、执行、测试、管道、WebSocket、UI。
@@ -504,6 +517,8 @@ interface AppState {
         logsByExecution: Record<string, string[]>;
         /** 按执行ID的上下文用量（引擎真实 usage；输入框上方的指示器读这里） */
         contextUsage: Record<string, ContextUsage>;
+        /** 按执行ID的 token 用量累计（原始拆分 + 估算成本；指示器旁的成本徽标读这里） */
+        tokenUsage: Record<string, TokenUsageView>;
     };
 
     // === Action 方法 ===
@@ -668,6 +683,9 @@ interface AppState {
     removeAgentExecutionLogs: (executionId: string) => void;
     /** 设置指定执行的上下文用量（WS agent-execution:usage / 详情加载时） */
     setContextUsage: (executionId: string, usage: ContextUsage) => void;
+
+    /** 设置指定执行的 token 用量累计（WS agent-execution:usage / 详情加载时） */
+    setTokenUsage: (executionId: string, usage: TokenUsageView) => void;
 }
 
 // === 辅助函数：主题持久化 ===
@@ -1101,7 +1119,7 @@ export const useAppStore = create<AppState>((set, get) => {
         },
         projects: {list: [], active: null, loading: false},
         tasks: {list: [], activeTaskId: null, logsByTask: {}, scheduler: null},
-        agents: {executions: [], activeExecutionId: null, logs: [], logsByExecution: {}, contextUsage: {}},
+        agents: {executions: [], activeExecutionId: null, logs: [], logsByExecution: {}, contextUsage: {}, tokenUsage: {}},
 
         // === 需求管理 Actions ===
         setRequirements: (list) =>
@@ -1536,6 +1554,11 @@ export const useAppStore = create<AppState>((set, get) => {
         setContextUsage: (executionId, usage) =>
             set((state) => ({
                 agents: {...state.agents, contextUsage: {...state.agents.contextUsage, [executionId]: usage}},
+            })),
+
+        setTokenUsage: (executionId, usage) =>
+            set((state) => ({
+                agents: {...state.agents, tokenUsage: {...state.agents.tokenUsage, [executionId]: usage}},
             })),
     };
 });

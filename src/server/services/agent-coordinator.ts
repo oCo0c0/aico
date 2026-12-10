@@ -423,15 +423,16 @@ export class AgentCoordinator {
                         ...rawUsage,
                         ...(costUsd !== undefined ? {costUsd} : {}),
                     }).catch(() => undefined);
-                    broadcast({
-                        type: 'agent-execution:usage',
-                        data: {executionId, tokenUsage: {...rawUsage, costUsd}},
-                    });
                 }
-                if (hasContext && !rawUsage) {
+                // 广播：上下文用量与 token 拆分同一条事件下发（前端分两个 store 消费）
+                if (hasContext || rawUsage) {
                     broadcast({
                         type: 'agent-execution:usage',
-                        data: {executionId, usedTokens, contextWindow},
+                        data: {
+                            executionId,
+                            ...(hasContext ? {usedTokens, contextWindow} : {}),
+                            ...(rawUsage ? {tokenUsage: rawUsage} : {}),
+                        },
                     });
                 }
                 return;
