@@ -90,4 +90,14 @@ export interface AgentExecution extends AgentExecutionSummary {
      * 与 pi 压缩触发 / Claude 自动压缩同口径；usedTokens=0 或 contextWindow 未知时前端回落估算。
      */
     contextUsage?: {usedTokens: number; contextWindow: number; updatedAt: string};
+    /** 模型用量累计（v2 成本闭环；引擎报告原始 token 时累加，按次累加非覆盖） */
+    tokenUsage?: {
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+        cacheWriteTokens: number;
+        /** 累计成本（USD，按模型定价估算；无定价时缺省） */
+        costUsd?: number;
+        updatedAt: string;
+    };
 }

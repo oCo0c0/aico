@@ -298,6 +298,33 @@ export class AgentExecutionStore {
     }
 
     /**
+     * 累加 token 用量（v2 成本闭环）。
+     * 每次模型响应的原始 token 拆分**累加**（非覆盖，同一次执行多轮/多次 runBridge 均计入）；
+     * costUsd 由调用方（coordinator）按模型定价估算后传入，无定价时缺省。
+     */
+    async addTokenUsage(
+        executionId: string,
+        usage: {inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; costUsd?: number},
+    ): Promise<void> {
+        return this.enqueue(executionId, async () => {
+            const execution = await this.get(executionId);
+            if (!execution) return;
+            const prev = execution.tokenUsage;
+            execution.tokenUsage = {
+                inputTokens: (prev?.inputTokens ?? 0) + (usage.inputTokens ?? 0),
+                outputTokens: (prev?.outputTokens ?? 0) + (usage.outputTokens ?? 0),
+                cacheReadTokens: (prev?.cacheReadTokens ?? 0) + (usage.cacheReadTokens ?? 0),
+                cacheWriteTokens: (prev?.cacheWriteTokens ?? 0) + (usage.cacheWriteTokens ?? 0),
+                ...(usage.costUsd !== undefined || prev?.costUsd !== undefined
+                    ? {costUsd: Math.round(((prev?.costUsd ?? 0) + (usage.costUsd ?? 0)) * 1e4) / 1e4}
+                    : {}),
+                updatedAt: new Date().toISOString(),
+            };
+            await this.saveInternal(execution);
+        });
+    }
+
+    /**
      * 更新整个执行记录（供 coordinator 等内部模块使用）。
      * 写操作会进入队列以保证并发安全。
      */
