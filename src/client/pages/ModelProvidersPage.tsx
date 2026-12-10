@@ -94,7 +94,7 @@ const KIND_OPTIONS: { value: ModelProviderKind; label: string }[] = [
 const PROTOCOL_OPTIONS: { value: string; label: string; hint: string }[] = [
     {value: '', label: '自动', hint: '按类型推断'},
     {value: 'anthropic', label: 'anthropic', hint: 'Claude 引擎直连'},
-    {value: 'openai-compat', label: 'openai-compat', hint: '经 pi 引擎执行'},
+    {value: 'openai-compat', label: 'openai-compat', hint: '内置 agent 引擎直连'},
     {value: 'pi-native', label: 'pi-native', hint: 'pi 凭据注入'},
 ];
 

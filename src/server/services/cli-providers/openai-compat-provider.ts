@@ -401,8 +401,10 @@ export class OpenAICompatProvider implements CLIProvider {
                 15_000,
             );
             if (!resp.ok) return [];
-            const data = await resp.json() as { tools?: PlatformToolDef[] };
-            return (data.tools ?? [])
+            // 平台 REST 面顶层返回数组（res.json(visible.map(...))）；兼容 {tools:[...]} 包装形态
+            const raw = await resp.json() as PlatformToolDef[] | { tools?: PlatformToolDef[] };
+            const list = Array.isArray(raw) ? raw : (raw.tools ?? []);
+            return list
                 .filter((t) => typeof t.name === 'string' && t.name)
                 .map((t) => ({
                     type: 'function' as const,
