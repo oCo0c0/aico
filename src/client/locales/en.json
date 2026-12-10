@@ -696,6 +696,10 @@
     "defaultModelHint": "Click the star on a model to set it as default",
     "modelCount": "{{count}} model(s)",
     "presetPicker": "New from preset",
+    "presetGalleryTitle": "Start from a preset",
+    "presetGalleryHint": "Pick a common provider to prefill kind / protocol / endpoint, or configure manually",
+    "presetManual": "Configure manually",
+    "presetBack": "Back to presets",
     "presetEmpty": "Presets unavailable",
     "protocolLabel": "API protocol",
     "protocolAuto": "Auto (inferred from kind)",
@@ -709,6 +713,11 @@
   },
   "settings": {
     "title": "Settings",
+    "navGroup": {
+      "environment": "Environment",
+      "models": "Models & Extensions",
+      "data": "Data"
+    },
     "nav": {
       "appearance": "Appearance",
       "wallpaper": "Wallpaper",
@@ -726,6 +735,7 @@
       "ready": "AI execution pipeline ready ({{names}})",
       "notReady": "No AI CLI detected",
       "notReadyHint": "Install and log in to any ONE engine below to enable the requirement → plan → code → test pipeline. Everything else (wallpaper/settings/docs) needs none of these.",
+      "platformNote": "Checks run locally ({{platform}}); one automatic sweep after each launch",
       "engineTitle": "AI Engines (pick any one)",
       "engineHint": "Install and log in to at least one",
       "baseTitle": "Base Tools",

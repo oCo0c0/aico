@@ -7,13 +7,15 @@
  * - 基础工具：node（MCP npx 服务器）/ git（工作区版本管理）；
  * - 检测事实来自 GET /api/system/env-check（服务端 spawn --version），
  *   标签/用途/安装指引由本组件 i18n 映射（服务端保持语言中立）。
+ *
+ * 视觉：就绪度 Hero（大号分数 + 环形进度 + 就绪引擎 chips）+ 检测项两列卡片网格。
  */
 import {useCallback, useEffect, useState} from 'react';
 import {useTranslation} from 'react-i18next';
-import {CheckCircle2, CircleAlert, ExternalLink, RefreshCw} from 'lucide-react';
+import {Bot, CheckCircle2, ChevronRight, CircleAlert, ExternalLink, MonitorCheck, RefreshCw, Wrench} from 'lucide-react';
 import {cn} from '../../lib/utils';
 import {apiGet} from '../../api';
-import {Card, CardContent} from '../../components/ui/card';
+import {SectionHeader} from './SectionHeader';
 
 /** 检测项定义（id 对应服务端 checks 键） */
 interface CheckDef {
@@ -35,43 +37,148 @@ const CHECK_DEFS: CheckDef[] = [
 type CheckResult = {installed: boolean; version: string};
 type EnvCheckResponse = {platform: string; checks: Record<string, CheckResult>};
 
-/** 状态行：已装（绿 + 版本）/ 未装（灰 + 安装指南链接） */
-function CheckRow({def, result}: {def: CheckDef; result: CheckResult | undefined}) {
+/** 就绪度 Hero：大号分数 + 环形进度 + 引擎 chips */
+function ReadinessHero({
+    ready, total, engineNames, checking, onRecheck,
+}: {
+    ready: number;
+    total: number;
+    engineNames: string[];
+    checking: boolean;
+    onRecheck: () => void;
+}) {
+    const {t} = useTranslation();
+    const pct = total > 0 ? Math.round((ready / total) * 100) : 0;
+    const ok = ready > 0 && engineNames.length > 0;
+    const circumference = 2 * Math.PI * 26; // r=26
+
+    return (
+        <div
+            className={cn(
+                'relative overflow-hidden rounded-2xl p-5 ring-1 ring-inset transition-colors',
+                ok ? 'bg-emerald-500/[0.06] ring-emerald-500/20' : 'bg-amber-500/[0.06] ring-amber-500/20',
+            )}
+        >
+            {/* 背景光晕 */}
+            <div
+                className={cn(
+                    'pointer-events-none absolute -right-8 -top-10 h-40 w-40 rounded-full blur-3xl',
+                    ok ? 'bg-emerald-500/20' : 'bg-amber-500/20',
+                )}
+            />
+            <div className="flex items-center gap-5">
+                {/* 环形就绪度 */}
+                <div className="relative h-16 w-16 shrink-0">
+                    <svg className="h-16 w-16 -rotate-90">
+                        <circle cx="32" cy="32" r="26" fill="none" className="stroke-muted/25" strokeWidth="4"/>
+                        <circle
+                            cx="32"
+                            cy="32"
+                            r="26"
+                            fill="none"
+                            className={cn('transition-all duration-700', ok ? 'stroke-emerald-500' : 'stroke-amber-500')}
+                            strokeWidth="4"
+                            strokeLinecap="round"
+                            strokeDasharray={circumference}
+                            strokeDashoffset={circumference - (pct / 100) * circumference}
+                        />
+                    </svg>
+                    <div className="absolute inset-0 flex flex-col items-center justify-center">
+                        <span className={cn('text-base font-bold tabular-nums leading-none', ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400')}>
+                            {ready}
+                            <span className="text-muted-foreground/60 text-[10px] font-medium">/{total}</span>
+                        </span>
+                    </div>
+                </div>
+                <div className="min-w-0 flex-1">
+                    <p className={cn('text-sm font-semibold', ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400')}>
+                        {ok ? t('settings.env.ready', {names: engineNames.join(' / ')}) : t('settings.env.notReady')}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {engineNames.length > 0 ? engineNames.map((name) => (
+                            <span
+                                key={name}
+                                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
+                            >
+                                <span className="h-1 w-1 rounded-full bg-emerald-500"/>
+                                {name}
+                            </span>
+                        )) : (
+                            <p className="text-xs text-muted-foreground">{t('settings.env.notReadyHint')}</p>
+                        )}
+                    </div>
+                </div>
+                <button
+                    type="button"
+                    className="flex shrink-0 items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-accent disabled:opacity-50"
+                    onClick={onRecheck}
+                    disabled={checking}
+                >
+                    <RefreshCw className={cn('h-3.5 w-3.5', checking && 'animate-spin')}/>
+                    {checking ? t('settings.env.checking') : t('settings.env.recheck')}
+                </button>
+            </div>
+        </div>
+    );
+}
+
+/** 单个检测项卡片：状态图标 + 名称/版本 + 用途 + 安装入口 */
+function CheckCard({def, result}: {def: CheckDef; result: CheckResult | undefined}) {
     const {t} = useTranslation();
     const installed = result?.installed === true;
     return (
-        <div className="flex items-center justify-between gap-4 py-2.5">
-            <div className="flex min-w-0 items-center gap-2.5">
+        <div
+            className={cn(
+                'group flex flex-col gap-2 rounded-xl border p-3.5 transition-all duration-200 hover:border-primary/30',
+                installed ? 'border-border/50 bg-card/40' : 'border-border/40 bg-muted/20',
+            )}
+        >
+            <div className="flex items-center gap-2.5">
                 {installed
-                    ? <CheckCircle2 className="h-4.5 w-4.5 shrink-0 text-emerald-500"/>
-                    : <CircleAlert className="h-4.5 w-4.5 shrink-0 text-muted-foreground/50"/>}
-                <div className="min-w-0">
-                    <p className="flex items-center gap-2 text-sm font-medium">
-                        {t(def.labelKey)}
+                    ? <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500"/>
+                    : <CircleAlert className="h-5 w-5 shrink-0 text-muted-foreground/40"/>}
+                <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                        <p className="truncate text-sm font-medium">{t(def.labelKey)}</p>
                         {installed && result?.version && (
-                            <span className="truncate rounded bg-secondary px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
-                                {result.version}
+                            <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                                v{result.version}
                             </span>
                         )}
-                    </p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">{t(def.purposeKey)}</p>
+                    </div>
                 </div>
+                {installed ? (
+                    <span className="shrink-0 self-start rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        {t('settings.env.installed')}
+                    </span>
+                ) : (
+                    <a
+                        href={def.guide}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex shrink-0 self-start items-center gap-1 rounded-lg border border-border/60 px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors group-hover:border-primary/40 group-hover:text-primary"
+                    >
+                        {t('settings.env.installGuide')}
+                        <ExternalLink className="h-3 w-3"/>
+                    </a>
+                )}
             </div>
-            {installed ? (
-                <span className="shrink-0 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                    {t('settings.env.installed')}
-                </span>
-            ) : (
-                <a
-                    href={def.guide}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex shrink-0 items-center gap-1 rounded-lg border border-border/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                >
-                    {t('settings.env.installGuide')}
-                    <ExternalLink className="h-3 w-3"/>
-                </a>
-            )}
+            <p className="text-xs leading-relaxed text-muted-foreground/90">{t(def.purposeKey)}</p>
+        </div>
+    );
+}
+
+/** 检测组标题 */
+function GroupTitle({icon: Icon, title, hint}: {icon: typeof Bot; title: string; hint: string}) {
+    return (
+        <div className="flex items-center gap-2.5">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground">
+                <Icon className="h-3.5 w-3.5"/>
+            </span>
+            <div>
+                <p className="text-sm font-semibold">{title}</p>
+                <p className="text-[11px] text-muted-foreground/80">{hint}</p>
+            </div>
         </div>
     );
 }
@@ -97,75 +204,55 @@ export function EnvironmentSection() {
         void run();
     }, [run]);
 
-    const engineReady = CHECK_DEFS
-        .filter(d => d.group === 'engine')
-        .filter(d => data?.checks[d.id]?.installed)
-        .map(d => t(d.labelKey));
+    const readyCount = CHECK_DEFS.filter((d) => data?.checks[d.id]?.installed).length;
+    const engineNames = CHECK_DEFS
+        .filter((d) => d.group === 'engine')
+        .filter((d) => data?.checks[d.id]?.installed)
+        .map((d) => t(d.labelKey));
 
     return (
         <div className="h-full overflow-y-auto p-6">
-            <div className="mx-auto max-w-2xl space-y-4">
-                {/* 总览横幅 */}
-                <Card>
-                    <CardContent className="pt-6">
-                        <div className="flex items-start justify-between gap-4">
-                            <div className="min-w-0">
-                                <p className="text-sm font-semibold">{t('settings.env.title')}</p>
-                                <p className="mt-1 text-xs text-muted-foreground">{t('settings.env.subtitle')}</p>
-                            </div>
-                            <button
-                                type="button"
-                                className="flex shrink-0 items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-accent disabled:opacity-50"
-                                onClick={() => void run()}
-                                disabled={checking}
-                            >
-                                <RefreshCw className={cn('h-3.5 w-3.5', checking && 'animate-spin')}/>
-                                {checking ? t('settings.env.checking') : t('settings.env.recheck')}
-                            </button>
-                        </div>
-                        <div className={cn(
-                            'mt-4 rounded-xl px-4 py-3 text-sm font-medium',
-                            engineReady.length > 0
-                                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                                : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                        )}>
-                            {engineReady.length > 0
-                                ? t('settings.env.ready', {names: engineReady.join(' / ')})
-                                : t('settings.env.notReady')}
-                        </div>
-                        {engineReady.length === 0 && (
-                            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                                {t('settings.env.notReadyHint')}
-                            </p>
-                        )}
-                    </CardContent>
-                </Card>
+            <div className="mx-auto max-w-3xl space-y-5">
+                <SectionHeader
+                    icon={MonitorCheck}
+                    title={t('settings.env.title')}
+                    description={t('settings.env.subtitle')}
+                />
+
+                {/* 就绪度 Hero */}
+                <ReadinessHero
+                    ready={readyCount}
+                    total={CHECK_DEFS.length}
+                    engineNames={engineNames}
+                    checking={checking}
+                    onRecheck={() => void run()}
+                />
 
                 {/* AI 执行引擎（三选一） */}
-                <Card>
-                    <CardContent className="pt-6">
-                        <p className="mb-1 text-sm font-semibold">{t('settings.env.engineTitle')}</p>
-                        <p className="mb-2 text-xs text-muted-foreground">{t('settings.env.engineHint')}</p>
-                        <div className="divide-y divide-border/40">
-                            {CHECK_DEFS.filter(d => d.group === 'engine').map(def => (
-                                <CheckRow key={def.id} def={def} result={data?.checks[def.id]}/>
-                            ))}
-                        </div>
-                    </CardContent>
-                </Card>
+                <section className="space-y-3">
+                    <GroupTitle icon={Bot} title={t('settings.env.engineTitle')} hint={t('settings.env.engineHint')}/>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {CHECK_DEFS.filter((d) => d.group === 'engine').map((def) => (
+                            <CheckCard key={def.id} def={def} result={data?.checks[def.id]}/>
+                        ))}
+                    </div>
+                </section>
 
                 {/* 基础工具 */}
-                <Card>
-                    <CardContent className="pt-6">
-                        <p className="mb-1 text-sm font-semibold">{t('settings.env.baseTitle')}</p>
-                        <p className="mb-2 text-xs text-muted-foreground">{t('settings.env.baseHint')}</p>
-                        <div className="divide-y divide-border/40">
-                            {CHECK_DEFS.filter(d => d.group === 'base').map(def => (
-                                <CheckRow key={def.id} def={def} result={data?.checks[def.id]}/>
-                            ))}
-                        </div>
-                    </CardContent>
-                </Card>
+                <section className="space-y-3">
+                    <GroupTitle icon={Wrench} title={t('settings.env.baseTitle')} hint={t('settings.env.baseHint')}/>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {CHECK_DEFS.filter((d) => d.group === 'base').map((def) => (
+                            <CheckCard key={def.id} def={def} result={data?.checks[def.id]}/>
+                        ))}
+                    </div>
+                </section>
+
+                {/* 底部提示：数据口径 */}
+                <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground/60">
+                    <ChevronRight className="h-3 w-3"/>
+                    {t('settings.env.platformNote', {platform: data?.platform ?? '—'})}
+                </p>
             </div>
         </div>
     );
