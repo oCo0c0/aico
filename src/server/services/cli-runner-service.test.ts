@@ -58,4 +58,29 @@ describe('CLIRunnerService', () => {
             }
         });
     });
+
+    describe('场景路由（resolveRouting）', () => {
+        /**
+         * 测试：未配置 routing 时 main/light 均回落 active
+         * @description 环境未配置 cliProvider.routing（真实用户目录），
+         *              两档均应回落到当前激活的 provider id。
+         */
+        it('falls back to active when routing is not configured', () => {
+            const svc = new CLIRunnerService('claude');
+            const routing = svc.resolveRouting();
+            expect(routing.main).toBe('claude');
+            expect(routing.light).toBe('claude');
+        });
+
+        /**
+         * 测试：resetScenarioProviders 后再次 resolve 轻量实例会按配置重建
+         * @description 未配置 light 时始终复用主 Provider；重置缓存不影响正确性。
+         */
+        it('re-resolves after reset without config', () => {
+            const svc = new CLIRunnerService('pi');
+            svc.resetScenarioProviders();
+            const routing = svc.resolveRouting();
+            expect(routing.light).toBe('pi');
+        });
+    });
 });

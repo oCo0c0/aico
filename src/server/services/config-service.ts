@@ -77,6 +77,16 @@ export interface AppConfig {
         models?: Record<string, ProviderModelSettings>;
         /** 工具权限模式：confirm=询问确认（默认）；acceptEdits=自动接受文件编辑；bypassPermissions=完全放行 */
         permissionMode?: 'confirm' | 'acceptEdits' | 'bypassPermissions';
+        /**
+         * 场景路由（两档）：主力场景（计划/执行/agent）与轻量场景（prompt 优化、
+         * 需求拉取摘要等）可各指向一个 Provider。取值域与 active 相同：
+         * 内置引擎 id（claude/codex/pi）或 models.json 中 kind='custom' 的记录 id。
+         * main 缺省回落 active；light 缺省回落 main。
+         */
+        routing?: {
+            main?: string;
+            light?: string;
+        };
         /** @deprecated 旧版按 Provider 分字段的配置（v1 schema），加载时自动迁移进 models，请勿再读写 */
         claude?: ProviderModelSettings;
         /** @deprecated 旧版 Codex 配置（v1 schema），加载时自动迁移进 models */
@@ -379,6 +389,23 @@ export function validateConfig(config: unknown): ConfigValidationError[] {
                     field: 'cliProvider.permissionMode',
                     message: 'cliProvider.permissionMode must be one of: confirm, acceptEdits, bypassPermissions'
                 });
+            }
+            // 场景路由：main/light 均须为非空字符串（取值合法性由路由层校验，这里只验形态）
+            const routing = cliProvider.routing;
+            if (routing !== undefined) {
+                if (typeof routing !== 'object' || routing === null || Array.isArray(routing)) {
+                    errors.push({field: 'cliProvider.routing', message: 'cliProvider.routing must be an object'});
+                } else {
+                    for (const key of ['main', 'light'] as const) {
+                        const v = (routing as Record<string, unknown>)[key];
+                        if (v !== undefined && (typeof v !== 'string' || !v.trim())) {
+                            errors.push({
+                                field: `cliProvider.routing.${key}`,
+                                message: `cliProvider.routing.${key} must be a non-empty string (builtin id or custom provider record id)`
+                            });
+                        }
+                    }
+                }
             }
             // models：开放 map，每个条目按统一的 ProviderModelSettings 规则验证
             if (cliProvider.models !== undefined) {

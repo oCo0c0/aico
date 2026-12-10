@@ -694,13 +694,18 @@ async loadModelOptions(): Promise<CLIProviderModelOptions> {
                 });
                 break;
 
-            // 上下文用量（bridge 从 assistant.usage 换算）→ 透传给上层广播
+            // 上下文用量（bridge 从 assistant.usage 换算）→ 透传给上层广播；
+            // v2：附带原始 token 拆分（累加计费用），上层可选消费
             case 'agent.usage':
                 if (typeof params?.usedTokens === 'number' && params.usedTokens > 0) {
                     req.onOutput?.('', {
                         type: 'usage',
                         usedTokens: params.usedTokens,
                         contextWindow: typeof params?.contextWindow === 'number' ? params.contextWindow : 0,
+                        ...(typeof params?.inputTokens === 'number' ? {inputTokens: params.inputTokens} : {}),
+                        ...(typeof params?.outputTokens === 'number' ? {outputTokens: params.outputTokens} : {}),
+                        ...(typeof params?.cacheReadTokens === 'number' ? {cacheReadTokens: params.cacheReadTokens} : {}),
+                        ...(typeof params?.cacheWriteTokens === 'number' ? {cacheWriteTokens: params.cacheWriteTokens} : {}),
                     });
                 }
                 break;

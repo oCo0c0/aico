@@ -38,27 +38,22 @@ function readCustomRecord(id: string): ModelProviderRecord | undefined {
 }
 
 /**
- * 按当前配置创建一个独立的 Provider 实例（多任务并行 / 任务级隔离用）。
+ * 按指定 provider id 创建一个独立的 Provider 实例（多任务并行 / 任务级隔离用）。
  *
  * 与 CLIRunnerService 管理的共享单例不同，每次调用返回全新实例（独立子进程/会话），
  * 调用方自行负责 initialize()/dispose() 生命周期。
  * 路由规则与 CLIRunnerService 一致：
  * - 内置 id → 对应 Provider 全新实例
- * - 自定义供应商记录 → CUSTOM_MODEL_ENGINE_ID 引擎实例，并注入端点配置
+ * - 自定义供应商记录 → 按记录 protocol 分发引擎（anthropic→claude / openai-compat→同名引擎），并注入端点配置
  */
-export function createConfiguredProvider(): CLIProvider {
-    let activeId = DEFAULT_PROVIDER_ID;
-    try {
-        activeId = new ConfigService().load().cliProvider?.active || DEFAULT_PROVIDER_ID;
-    } catch { /* 配置读取失败使用默认 Provider */ }
-
-    if (isBuiltinProviderId(activeId)) {
-        return createProvider(activeId) ?? createProvider(DEFAULT_PROVIDER_ID)!;
+export function createConfiguredProviderFor(providerId: string): CLIProvider {
+    if (isBuiltinProviderId(providerId)) {
+        return createProvider(providerId) ?? createProvider(DEFAULT_PROVIDER_ID)!;
     }
 
-    // 自定义供应商记录：经引擎 Provider 执行并注入端点配置
-    const engine = createProvider(CUSTOM_MODEL_ENGINE_ID) ?? getProvider(CUSTOM_MODEL_ENGINE_ID)!;
-    const rec = readCustomRecord(activeId);
+    // 自定义供应商记录：按 protocol 分发引擎并注入端点配置
+    const rec = readCustomRecord(providerId);
+    const engine = resolveEngineForRecord(rec);
     if (rec) {
         engine.setModelRecord?.({
             baseUrl: rec.baseUrl,
@@ -67,6 +62,48 @@ export function createConfiguredProvider(): CLIProvider {
         });
     }
     return engine;
+}
+
+/**
+ * 按记录 protocol 解析执行引擎（共享路由规则）：
+ * - protocol='openai-compat' → openai-compat 引擎（自建 agent loop + 平台工具面）
+ * - 其余（anthropic / 缺省 / 记录缺失）→ CUSTOM_MODEL_ENGINE_ID（claude 引擎，Anthropic 兼容端点）
+ */
+function resolveEngineForRecord(rec: ModelProviderRecord | undefined): CLIProvider {
+    if (rec?.protocol === 'openai-compat') {
+        return createProvider('openai-compat') ?? getProvider('openai-compat')!;
+    }
+    return createProvider(CUSTOM_MODEL_ENGINE_ID) ?? getProvider(CUSTOM_MODEL_ENGINE_ID)!;
+}
+
+/**
+ * 按当前配置（或指定场景）创建一个独立的 Provider 实例（多任务并行 / 任务级隔离用）。
+ * - 无参/main：当前激活的 provider
+ * - light：routing.light 配置的 provider（缺省回落 active）
+ */
+export function createConfiguredProvider(scenario: 'main' | 'light' = 'main'): CLIProvider {
+    let providerId: string | undefined;
+    if (scenario === 'light') {
+        try {
+            const routing = new ConfigService().load().cliProvider?.routing;
+            if (routing?.light && isBuiltinOrValidCustom(routing.light)) providerId = routing.light;
+        } catch { /* 配置读取失败回落 active */ }
+    }
+    if (!providerId) {
+        try {
+            providerId = new ConfigService().load().cliProvider?.active || DEFAULT_PROVIDER_ID;
+        } catch {
+            providerId = DEFAULT_PROVIDER_ID;
+        }
+    }
+    return createConfiguredProviderFor(providerId);
+}
+
+/** 内置 id 或存在且启用的 custom 记录（场景路由取值合法性判定） */
+function isBuiltinOrValidCustom(id: string): boolean {
+    if (isBuiltinProviderId(id)) return true;
+    const rec = readCustomRecord(id);
+    return !!rec && rec.enabled !== false;
 }
 
 // === 数据模型（保持原有接口不变，向后兼容） ===
@@ -93,6 +130,11 @@ export interface CLIRunnerOptions {
     reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
     /** 覆盖是否启用扩展思考（仅显式传值时生效；对不支持的 Provider 无影响） */
     extendedThinking?: boolean;
+    /**
+     * 场景路由：light=轻量调用（prompt 优化/需求拉取摘要），走 routing.light 配置的 Provider；
+     * 缺省/main=当前激活 Provider。
+     */
+    scenario?: 'main' | 'light';
 }
 
 /**
@@ -149,6 +191,10 @@ export class CLIRunnerService {
     private activeProviderId!: string;
     /** 当前激活的自定义供应商记录 id（models.json 中 kind='custom'），null = 内置 provider */
     private modelRecordId: string | null = null;
+    /** 轻量场景的 Provider 缓存（null=未初始化或与 main 相同，复用主 Provider） */
+    private lightProvider: CLIProvider | null = null;
+    /** 轻量缓存对应的 provider id（配置变更检测） */
+    private lightProviderId: string | null = null;
 
     /**
      * 构造 CLI 运行器服务
@@ -157,11 +203,11 @@ export class CLIRunnerService {
     constructor(activeProviderId: string = DEFAULT_PROVIDER_ID) {
         const builtin = isBuiltinProviderId(activeProviderId);
         if (!builtin) {
-            // 自定义供应商记录：经 Claude 引擎调用 Anthropic 兼容端点（如智谱）
+            // 自定义供应商记录：按 protocol 分发引擎（anthropic→claude / openai-compat→自建引擎）
             const rec = readCustomRecord(activeProviderId);
             if (rec) {
                 this.modelRecordId = activeProviderId;
-                this.provider = getProvider(CUSTOM_MODEL_ENGINE_ID)!;
+                this.provider = resolveEngineForRecord(rec);
                 this.activeProviderId = activeProviderId;
                 this.applyModelRecord(rec);
                 this.provider.initialize().catch(() => {
@@ -207,7 +253,7 @@ export class CLIRunnerService {
     }
 
     /**
-     * 当前激活的**引擎** id（claude / codex / pi）。
+     * 当前激活的**引擎** id（claude / codex / pi / openai-compat）。
      *
      * 会话 id 只在产生它的引擎内有效（各家会话存储互相独立）；
      * 自定义模型供应商记录同样由引擎 Provider 执行，因此这里返回引擎 id 而非记录 id
@@ -215,6 +261,25 @@ export class CLIRunnerService {
      */
     getActiveEngineId(): string {
         return this.provider.id;
+    }
+
+    /**
+     * 当前激活供应商正在使用的模型名（尽力解析）：
+     * custom 记录 → 记录 defaultModel/首个模型；内置引擎 → cliProvider.models[engineId].model。
+     * 执行记录归属（成本聚合）用；解析失败返回 undefined。
+     */
+    getActiveModelId(): string | undefined {
+        try {
+            const recordId = this.modelRecordId ?? this.activeProviderId;
+            const rec = readCustomRecord(recordId);
+            if (rec && rec.kind === 'custom' && rec.enabled !== false) {
+                return rec.defaultModel ?? rec.models[0]?.id;
+            }
+            const engineId = this.getActiveEngineId();
+            return new ConfigService().load().cliProvider?.models?.[engineId]?.model;
+        } catch {
+            return undefined;
+        }
     }
 
     /**
@@ -230,6 +295,53 @@ export class CLIRunnerService {
         } catch {
             return true;
         }
+    }
+
+    /**
+     * 解析当前配置的场景路由。
+     * main 缺省回落 active；light 缺省或指向已删除/禁用记录时回落 main。
+     * 公开方法：供测试与诊断使用。
+     */
+    resolveRouting(): {main: string; light: string} {
+        const active = this.activeProviderId;
+        let main = active;
+        let light = active;
+        try {
+            const routing = new ConfigService().load().cliProvider?.routing;
+            if (routing?.main && isBuiltinOrValidCustom(routing.main)) main = routing.main;
+            if (routing?.light && isBuiltinOrValidCustom(routing.light)) light = routing.light;
+        } catch { /* 配置读取失败：全部回落 active */ }
+        return {main, light};
+    }
+
+    /** 路由配置变更后调用（PUT /model-config）：释放轻量 Provider 缓存，下次按新配置重建 */
+    resetScenarioProviders(): void {
+        const stale = this.lightProvider;
+        this.lightProvider = null;
+        this.lightProviderId = null;
+        // 异步释放旧实例（fire-and-forget；不阻塞配置保存）
+        void stale?.dispose().catch(() => undefined);
+    }
+
+    /**
+     * 解析场景对应的 Provider 实例：main=当前 Provider；
+     * light=按 routing.light 惰性创建独立实例（与主 Provider 相同时直接复用）。
+     */
+    private resolveProviderFor(scenario: 'main' | 'light' | undefined): CLIProvider {
+        if (scenario !== 'light') return this.provider;
+        const lightId = this.resolveRouting().light;
+        if (lightId === this.activeProviderId) return this.provider;
+        if (this.lightProvider && this.lightProviderId === lightId) return this.lightProvider;
+        // 重建：routing 变更或首次使用。旧实例异步释放，避免阻塞调用方
+        const stale = this.lightProvider;
+        if (stale && stale !== this.lightProvider) {
+            void stale.dispose().catch(() => undefined);
+        }
+        const next = createConfiguredProviderFor(lightId);
+        void next.initialize().catch(() => {/* 启动失败静默，首次实际请求重试 */});
+        this.lightProvider = next;
+        this.lightProviderId = lightId;
+        return next;
     }
 
     /**
@@ -268,19 +380,19 @@ export class CLIRunnerService {
         }
 
         if (!builtin) {
-            // 自定义供应商记录：读取 models.json 中的 kind='custom' 记录，经 Claude 引擎调用 Anthropic 兼容端点
+            // 自定义供应商记录：按 protocol 分发引擎（anthropic→claude / openai-compat→自建引擎）
             const rec = readCustomRecord(providerId);
             if (!rec) {
                 throw new Error(`Unknown custom provider: ${providerId}`);
             }
             this.modelRecordId = providerId;
-            const engine = getProvider(CUSTOM_MODEL_ENGINE_ID);
-            if (!engine || typeof engine.setModelRecord !== 'function') {
-                throw new Error(`Provider "${CUSTOM_MODEL_ENGINE_ID}" does not support custom model routing`);
+            const engine = resolveEngineForRecord(rec);
+            if (typeof engine.setModelRecord !== 'function') {
+                throw new Error(`Provider "${providerId}" (protocol=${rec.protocol ?? 'anthropic'}) does not support custom model routing`);
             }
             this.provider = engine;
             this.activeProviderId = providerId;
-            // 注入 baseUrl/apiKey/defaultModel 到引擎，bridge 重启时加载新 env
+            // 注入 baseUrl/apiKey/defaultModel 到引擎（openai-compat 引擎直接消费；claude 引擎经 bridge 重启加载 env）
             this.applyModelRecord(rec);
             await this.provider.initialize();
             return;
@@ -340,6 +452,15 @@ export class CLIRunnerService {
         },
         options?: CLIRunnerOptions
     ): Promise<CLIExecutionResult> {
+        // 场景路由：light 走 routing.light 的 Provider（缺省/无效回落主 Provider）
+        const scenario = options?.scenario;
+        const provider = this.resolveProviderFor(scenario);
+        // 本场景生效的供应商记录 id：light 场景用 routing.light，否则用 active
+        const scenarioRecordId = scenario === 'light' ? this.resolveRouting().light : this.activeProviderId;
+        // 自定义供应商记录 id（引擎归一后）：内置 id 时为 null
+        const modelRecordId = isBuiltinProviderId(scenarioRecordId) ? null : scenarioRecordId;
+        const engineId = modelRecordId ?? scenarioRecordId;
+
         // 从配置文件读取当前 Provider 的模型配置并注入到 options（数据驱动，无 per-provider 分支）
         let modelOptions: {
             model?: string;
@@ -354,17 +475,16 @@ export class CLIRunnerService {
             const config = new ConfigService().load();
             permissionMode = config.cliProvider?.permissionMode ?? 'confirm';
             // 配置读取的引擎 id：custom 记录经引擎 Provider 执行，streaming 等偏好沿用引擎配置
-            const engineId = this.modelRecordId ?? this.activeProviderId;
             const settings = config.cliProvider?.models?.[engineId] ?? {};
-            const caps = this.provider.capabilities;
+            const caps = provider.capabilities;
 
-            if (this.modelRecordId) {
+            if (modelRecordId) {
                 // 自定义供应商记录激活：用记录自身的默认模型，不传 reasoningEffort/extendedThinking
                 //（第三方 Anthropic 兼容端点未必支持这些参数），streaming 沿用引擎偏好
-                const rec = readCustomRecord(this.modelRecordId);
+                const rec = readCustomRecord(modelRecordId);
                 if (rec) {
                     modelOptions = {
-                        model: rec.defaultModel || rec.models?.[0] || settings.model,
+                        model: rec.defaultModel || rec.models?.[0]?.id || settings.model,
                         streaming: settings.streaming,
                     };
                 }
@@ -386,7 +506,7 @@ export class CLIRunnerService {
             // 配置读取失败时使用 Provider 默认行为
         }
 
-        const result = await this.provider.run(
+        const result = await provider.run(
             {
                 prompt: input.prompt,
                 cwd: input.cwd,
@@ -432,5 +552,11 @@ export class CLIRunnerService {
      */
     async dispose(): Promise<void> {
         await this.provider.dispose();
+        if (this.lightProvider) {
+            const light = this.lightProvider;
+            this.lightProvider = null;
+            this.lightProviderId = null;
+            await light.dispose().catch(() => undefined);
+        }
     }
 }

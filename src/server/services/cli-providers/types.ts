@@ -7,6 +7,8 @@
  * 并通过 cli-providers/index.ts 的注册表登记工厂函数。
  */
 
+import type {LlmUsage} from '../../../shared/model-provider-contract.js';
+
 /**
  * CLI Provider 能力声明
  * @description 声明 Provider 支持哪些可选能力。调用方应根据此声明决定是否传递对应参数，
@@ -272,6 +274,8 @@ export interface CLIProviderResult {
     maxTurnsReached?: boolean;
     /** 实际消耗的轮次（引擎报告时提供，用于日志与提示） */
     turnsUsed?: number;
+    /** 本次运行的模型用量（尽力报告：引擎未提供则缺省；成本由上层按模型定价估算） */
+    usage?: LlmUsage;
 }
 
 /**

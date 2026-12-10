@@ -1,17 +1,19 @@
 /**
  * @file ModelProvidersPage.tsx
- * @description 模型供应商配置管理页面
+ * @description 模型供应商配置管理页面（v2 视觉重做）
  *
- * 本项目自有的模型供应商配置体系前端入口，提供以下能力：
+ * 布局：SectionHeader 页头（刷新/新增）→ pi 原生提示条 → 左侧供应商卡片列表
+ * + 右侧内容区（三种态：预设画廊 / 表单 / 空态）。
+ *
+ * 新建流程以「预设画廊」为第一屏（v2 能力显性化）：点击预设卡片预填
+ * kind/协议/端点并进入表单；「手动配置」进入空白表单。
+ *
+ * 功能（与 v1 完全一致）：
  * - 查看所有已配置供应商（脱敏视图，API Key 仅显示掩码）
- * - 检测本地 Claude / Codex / Pi CLI 的外部配置源
- * - 一键导入外部配置（增量叠加、高优先级覆盖低优先级）
  * - 手动新增 / 编辑 / 删除供应商
  * - 连通性测试（复用 POST /model-providers/models/fetch，只探测不写任何配置）
- * - 默认模型标记（复用 defaultModel 字段，ModelPicker 下拉置顶展示）
- *
- * 布局：顶部操作栏（主操作实心/次操作 ghost）+ 左侧供应商卡片列表 + 右侧分节卡片表单。
- * 注：外部 CLI 配置的检测/导入已移除（CLI 侧配置由各引擎隔离层在首次使用时播种一次）。
+ * - 模型拉取（候选带元数据种子）+ 逐模型元数据编辑（上下文窗口/定价）
+ * - 默认模型标记（ModelPicker 下拉置顶展示）
  */
 
 import {useState, useEffect, useCallback} from 'react';
@@ -31,27 +33,42 @@ import {
     Save,
     X,
     AlertCircle,
-    Download,
     Bot,
     Terminal,
     Sparkles,
     Cpu,
     Server,
     KeyRound,
-    Globe,
     Star,
     PlugZap,
+    Settings2,
+    Globe,
+    Gauge,
+    SlidersHorizontal,
+    ArrowLeft,
+    PenLine,
+    Coins,
+    ChevronDown,
 } from 'lucide-react';
 import type {
     SafeModelProviderRecord,
-    ExternalSourceStatus,
     ModelProviderKind,
     ModelProviderSource,
+    ModelEntry,
+    ProviderPreset,
     ModelProvidersListResponse,
-    DetectResponse,
-    ImportResponse,
+    ModelsFetchResponse,
     UpsertResponse,
 } from '../types/model-provider-types';
+import type {CostAggregation} from '../../types/cost-analytics';
+import {SectionHeader} from './settings/SectionHeader';
+import {PresetGallery} from './settings/model-providers/PresetGallery';
+import {
+    ModelMetaEditor,
+    draftToEntry,
+    entryToDraft,
+    type ModelMetaDraft,
+} from './settings/model-providers/ModelMetaEditor';
 
 /** 供应商种类对应的图标组件 */
 const KIND_ICONS: Record<ModelProviderKind, typeof Bot> = {
@@ -76,7 +93,15 @@ const KIND_OPTIONS: { value: ModelProviderKind; label: string }[] = [
     {value: 'custom', label: 'Custom'},
 ];
 
-/** 新增/编辑表单的初始状态 */
+/** 协议分段选项（'' = 自动，按 kind 推断） */
+const PROTOCOL_OPTIONS: { value: string; label: string; hint: string }[] = [
+    {value: '', label: '自动', hint: '按类型推断'},
+    {value: 'anthropic', label: 'anthropic', hint: 'Claude 引擎直连'},
+    {value: 'openai-compat', label: 'openai-compat', hint: '内置 agent 引擎直连'},
+    {value: 'pi-native', label: 'pi-native', hint: 'pi 凭据注入'},
+];
+
+/** 新增/编辑表单的初始状态（v2：模型元数据走 modelMeta draft，models 文本区废除） */
 function emptyForm() {
     return {
         id: '',
@@ -85,10 +110,42 @@ function emptyForm() {
         enabled: true,
         apiKey: '',
         baseUrl: '',
+        protocol: '',
         defaultModel: '',
-        models: '',
+        modelMeta: {} as Record<string, ModelMetaDraft>,
         env: '',
     };
+}
+
+/** 表单分区容器：小图标瓦片 + 标题 + 副标题 + 右侧动作 */
+function FormSection({
+    icon: Icon,
+    title,
+    hint,
+    actions,
+    children,
+}: {
+    icon: typeof Bot;
+    title: string;
+    hint?: string;
+    actions?: React.ReactNode;
+    children: React.ReactNode;
+}) {
+    return (
+        <section className="space-y-3 rounded-xl glass-card p-4">
+            <div className="flex items-center gap-2.5">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground">
+                    <Icon className="h-3.5 w-3.5"/>
+                </span>
+                <div className="min-w-0 flex-1">
+                    <h4 className="text-sm font-medium">{title}</h4>
+                    {hint && <p className="text-[11px] text-muted-foreground/80">{hint}</p>}
+                </div>
+                {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+            </div>
+            {children}
+        </section>
+    );
 }
 
 /**
@@ -112,12 +169,16 @@ export default function ModelProvidersPage() {
     // 编辑状态
     const [editing, setEditing] = useState<SafeModelProviderRecord | null>(null);
     const [creating, setCreating] = useState(false);
+    // 新建流程的预设画廊态：true = 显示预设画廊（第一屏）；选择预设/点「手动配置」后进入表单
+    const [galleryMode, setGalleryMode] = useState(true);
     const [saving, setSaving] = useState(false);
     const [form, setForm] = useState(emptyForm());
 
-    // 模型拉取状态（候选只供挑选，不自动写配置）
+    // 模型拉取状态（候选只供挑选，不自动写配置；v2：带元数据种子）
     const [fetchingModels, setFetchingModels] = useState(false);
-    const [modelCandidates, setModelCandidates] = useState<string[]>([]);
+    const [modelCandidates, setModelCandidates] = useState<ModelEntry[]>([]);
+    // 当前展开元数据编辑器的模型 id（chip 内切换）
+    const [metaExpanded, setMetaExpanded] = useState<string | null>(null);
     const [fetchError, setFetchError] = useState<string | null>(null);
     const [modelInput, setModelInput] = useState('');
 
@@ -125,6 +186,10 @@ export default function ModelProvidersPage() {
     const [testingForm, setTestingForm] = useState(false); // 表单“测试连接”进行中
     const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
     const [testingId, setTestingId] = useState<string | null>(null); // 列表项测试中的供应商 id
+
+    // 成本概览（agent-executions tokenUsage 按供应商聚合；拉取失败静默隐藏卡片）
+    const [costData, setCostData] = useState<CostAggregation | null>(null);
+    const [costExpanded, setCostExpanded] = useState(false);
 
     /** 拉取供应商列表 */
     const fetchProviders = useCallback(async () => {
@@ -145,16 +210,20 @@ export default function ModelProvidersPage() {
         }
     }, [refreshProviderCatalog, fetchAvailableModels]);
 
-    // 首次加载：拉取供应商列表（不再检测/导入外部 CLI 配置）
+    // 首次加载：拉取供应商列表 + 成本概览（不再检测/导入外部 CLI 配置）
     useEffect(() => {
         fetchProviders();
+        apiGet<CostAggregation>('/analytics/cost?limit=200')
+            .then((d) => setCostData(d))
+            .catch(() => setCostData(null));
     }, [fetchProviders]);
 
-    /** 进入新增模式 */
+    /** 进入新增模式（预设画廊为第一屏） */
     const startCreate = () => {
         setCreating(true);
         setEditing(null);
         setForm(emptyForm());
+        setGalleryMode(true);
     };
 
     /** 进入编辑模式 */
@@ -168,12 +237,16 @@ export default function ModelProvidersPage() {
             enabled: provider.enabled,
             apiKey: '', // 编辑时留空 = 不修改
             baseUrl: provider.baseUrl ?? '',
+            protocol: provider.protocol ?? '',
             defaultModel: provider.defaultModel ?? '',
-            models: (provider.models ?? []).join('\n'),
+            modelMeta: Object.fromEntries(
+                (provider.models ?? []).map((m) => [m.id, entryToDraft(m)]),
+            ),
             env: Object.entries(provider.env ?? {})
                 .map(([k, v]) => `${k}=${v}`)
                 .join('\n'),
         });
+        setMetaExpanded(null);
     };
 
     /** 取消编辑/新增 */
@@ -185,6 +258,8 @@ export default function ModelProvidersPage() {
         setFetchError(null);
         setModelInput('');
         setTestResult(null);
+        setMetaExpanded(null);
+        setGalleryMode(true);
     };
 
     /** 更新表单单个字段 */
@@ -205,16 +280,20 @@ export default function ModelProvidersPage() {
         return env;
     };
 
-    // --- 模型列表（chip 编辑 + 端点拉取） ---
-    const modelsList = form.models.split('\n').map((m) => m.trim()).filter(Boolean);
-    const setModels = (list: string[]) => setField('models', list.join('\n'));
-    const addModel = (id: string) => {
-        const v = id.trim();
-        if (v && !modelsList.includes(v)) setModels([...modelsList, v]);
+    // --- 模型列表（chip 编辑 + 端点拉取；v2：modelMeta 承载元数据） ---
+    const modelsList = Object.keys(form.modelMeta);
+    /** 添加模型：entry 带元数据种子时直接进 draft */
+    const addModel = (entry: ModelEntry) => {
+        if (entry.id && !modelsList.includes(entry.id)) {
+            setField('modelMeta', {...form.modelMeta, [entry.id]: entryToDraft(entry)});
+        }
     };
     const removeModel = (id: string) => {
         if (form.defaultModel === id) setField('defaultModel', ''); // 移除的是默认模型时清空标记，避免悬空引用
-        setModels(modelsList.filter((m) => m !== id));
+        const next = {...form.modelMeta};
+        delete next[id];
+        setField('modelMeta', next);
+        if (metaExpanded === id) setMetaExpanded(null);
     };
     /** 点击星标切换“设为默认模型”（单选语义：再次点击取消） */
     const toggleDefaultModel = (id: string) => {
@@ -231,12 +310,22 @@ export default function ModelProvidersPage() {
         }
     };
 
+    /** 预设选择：预填 kind/protocol/baseUrl/label/id（pi 预设规约 id=pi:<provider>）并进入表单 */
+    const applyPreset = (preset: ProviderPreset) => {
+        setField('kind', preset.kind);
+        setField('protocol', preset.protocol);
+        setField('baseUrl', preset.baseUrl);
+        if (!form.label.trim()) setField('label', preset.label);
+        if (creating && !form.id.trim() && preset.kind === 'pi') setField('id', `pi:${preset.id}`);
+        setGalleryMode(false);
+    };
+
     /** 用表单当前凭据（未保存也可）向端点拉取模型清单；失败就地展示，可手填 */
     const fetchModels = async () => {
         setFetchingModels(true);
         setFetchError(null);
         try {
-            const resp = await apiPost<{ models: string[] }>('/model-providers/models/fetch', {
+            const resp = await apiPost<ModelsFetchResponse>('/model-providers/models/fetch', {
                 apiKey: form.apiKey.trim() || undefined,
                 baseUrl: form.baseUrl.trim() || undefined,
                 kind: form.kind,
@@ -257,7 +346,7 @@ export default function ModelProvidersPage() {
         setTestingForm(true);
         setTestResult(null);
         try {
-            const resp = await apiPost<{ models: string[] }>('/model-providers/models/fetch', {
+            const resp = await apiPost<ModelsFetchResponse>('/model-providers/models/fetch', {
                 apiKey: form.apiKey.trim() || undefined,
                 baseUrl: form.baseUrl.trim() || undefined,
                 kind: form.kind,
@@ -283,7 +372,7 @@ export default function ModelProvidersPage() {
         setError(null);
         setNotice(null);
         try {
-            const resp = await apiPost<{ models: string[] }>('/model-providers/models/fetch', {
+            const resp = await apiPost<ModelsFetchResponse>('/model-providers/models/fetch', {
                 baseUrl: provider.baseUrl || undefined,
                 kind: provider.kind,
                 id: provider.id,
@@ -321,11 +410,9 @@ export default function ModelProvidersPage() {
                 enabled: form.enabled,
                 apiKey: form.apiKey.trim() || undefined,
                 baseUrl: form.baseUrl.trim() || undefined,
+                protocol: form.protocol.trim() || undefined,
                 defaultModel: form.defaultModel.trim() || undefined,
-                models: form.models
-                    .split('\n')
-                    .map((m) => m.trim())
-                    .filter(Boolean),
+                models: Object.values(form.modelMeta).map(draftToEntry),
                 env: parseEnv(form.env),
                 // 经页面保存 = 手动维护：source 置为 manual，
                 // 避免重启时 auto-import 把 ~/.claude/settings.json 等外部配置覆盖回用户修改前的值
@@ -353,68 +440,83 @@ export default function ModelProvidersPage() {
         }
     };
 
+    /** chip 元数据内联摘要（已配置时显示：200k · $3/$15） */
+    const metaSummary = (id: string): string | null => {
+        const d = form.modelMeta[id];
+        if (!d) return null;
+        const parts: string[] = [];
+        if (d.contextWindow) parts.push(`${(Number(d.contextWindow) / 1000).toFixed(0)}k`);
+        if (d.inputPerM && d.outputPerM) parts.push(`$${d.inputPerM}/$${d.outputPerM}`);
+        return parts.length > 0 ? parts.join(' · ') : null;
+    };
+
     return (
         <div className="p-6 h-full flex flex-col">
             {/* 错误横幅 */}
             {error && (
                 <div
-                    className="mb-4 flex items-start gap-3 rounded-lg border border-destructive/50 bg-destructive/10 p-3">
+                    className="mb-4 flex items-start gap-3 rounded-xl border border-destructive/50 bg-destructive/10 p-3">
                     <AlertCircle className="h-4 w-4 text-destructive mt-0.5 flex-shrink-0"/>
                     <p className="text-sm text-destructive">{error}</p>
+                    <button type="button" onClick={() => setError(null)}
+                            className="ml-auto text-muted-foreground hover:text-foreground">
+                        <X className="h-3.5 w-3.5"/>
+                    </button>
                 </div>
             )}
 
             {/* 提示横幅 */}
             {notice && (
                 <div
-                    className="mb-4 flex items-start gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3">
+                    className="mb-4 flex items-start gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3">
                     <span className="h-4 w-4 mt-0.5 flex-shrink-0 text-emerald-500">✓</span>
                     <p className="text-sm text-emerald-600">{notice}</p>
+                    <button type="button" onClick={() => setNotice(null)}
+                            className="ml-auto text-muted-foreground hover:text-foreground">
+                        <X className="h-3.5 w-3.5"/>
+                    </button>
                 </div>
             )}
 
-            {/* 顶部操作栏 */}
-            <div className="flex flex-wrap items-center gap-2 mb-4">
-                <div className="mr-auto">
-                    <h2 className="text-base font-semibold text-foreground">{t('pageTitle.modelProviders')}</h2>
-                    <p className="text-xs text-muted-foreground mt-0.5">{t('modelProviders.subtitle')}</p>
-                </div>
-                {/* 次操作归组为 ghost，主操作「新增」保持实心 */}
-                <Button variant="ghost" size="sm" onClick={fetchProviders} disabled={loading}
-                        title={t('common.refresh')}>
-                    {loading ? <Loader2 className="h-4 w-4 animate-spin"/> : <RefreshCw className="h-4 w-4"/>}
-                </Button>
-                <Button size="sm" onClick={startCreate}>
-                    <Plus className="h-4 w-4 mr-1"/>
-                    {t('modelProviders.add')}
-                </Button>
-            </div>
+            {/* 页头 */}
+            <SectionHeader
+                icon={Cpu}
+                title={t('pageTitle.modelProviders')}
+                description={t('modelProviders.subtitle')}
+                actions={
+                    <>
+                        <Button variant="outline" size="sm" onClick={fetchProviders} disabled={loading}
+                                title={t('common.refresh')}>
+                            {loading ? <Loader2 className="h-4 w-4 animate-spin"/> : <RefreshCw className="h-4 w-4"/>}
+                        </Button>
+                        <Button size="sm" onClick={startCreate}>
+                            <Plus className="h-4 w-4 mr-1"/>
+                            {t('modelProviders.add')}
+                        </Button>
+                    </>
+                }
+            />
 
-            {/* Pi 原生供应商区（只读）：pi 引擎的供应商/凭证由 pi 体系自管，
-                此处仅展示检测结果，引导用户在 pi 侧完成配置 */}
-            <div className="mb-4">
-                <div className="flex items-center gap-2 mb-2">
-                    <Sparkles className="h-3.5 w-3.5 text-muted-foreground"/>
-                    <span className="text-xs font-medium text-muted-foreground">
-                        {t('modelProviders.piNativeTitle')}
-                    </span>
-                    <span className="text-[11px] text-muted-foreground/70">
-                        {t('modelProviders.piNativeHint')}
-                    </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
+            {/* Pi 原生供应商提示条（只读）：pi 引擎的供应商/凭证由 pi 体系自管 */}
+            <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-border/40 bg-muted/20 px-3.5 py-2">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-muted-foreground"/>
+                <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                    {t('modelProviders.piNativeTitle')}
+                </span>
+                <span className="hidden truncate text-[11px] text-muted-foreground/60 lg:inline">
+                    {t('modelProviders.piNativeHint')}
+                </span>
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
                     {(piMeta?.availableProviders || []).length === 0 ? (
-                        <div className="w-full rounded-lg border border-border/50 px-3 py-2 text-xs text-muted-foreground">
-                            {t('modelProviders.piNativeNone')}
-                        </div>
+                        <span className="text-[11px] text-muted-foreground/60">{t('modelProviders.piNativeNone')}</span>
                     ) : (
-                        piMeta!.availableProviders.map((p) => (
+                        piMeta!.availableProviders.slice(0, 6).map((p) => (
                             <span
                                 key={p}
-                                className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-mono text-emerald-600"
+                                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-600 dark:text-emerald-400"
                                 title="~/.pi/agent/auth.json 或环境变量已配置"
                             >
-                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"/>
+                                <span className="h-1 w-1 rounded-full bg-emerald-500"/>
                                 {p}
                             </span>
                         ))
@@ -422,14 +524,85 @@ export default function ModelProvidersPage() {
                 </div>
             </div>
 
-            {/* 主体：列表 + 表单 */}
-            <div className="flex-1 flex gap-4 min-h-0">
+            {/* 成本概览卡（有用量数据时显示；按供应商分列） */}
+            {costData && costData.totals.executions > 0 && (
+                <div className="mt-3 rounded-xl border border-border/40 glass-card p-4">
+                    <div
+                        className="flex cursor-pointer items-center gap-3 select-none"
+                        onClick={() => setCostExpanded((v) => !v)}
+                    >
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                            <Coins className="h-4 w-4"/>
+                        </span>
+                        <div className="min-w-0 flex-1">
+                            <div className="flex items-baseline gap-2">
+                                <span className="text-sm font-semibold">{t('modelProviders.costTitle')}</span>
+                                <span className="text-[11px] text-muted-foreground">
+                                    {t('modelProviders.costWindow', {count: costData.window.aggregated})}
+                                </span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-muted-foreground/80">
+                                {(costData.totals.inputTokens / 1000).toFixed(0)}k in · {(costData.totals.outputTokens / 1000).toFixed(0)}k out
+                                {costData.totals.cacheReadTokens > 0 && ` · ${(costData.totals.cacheReadTokens / 1000).toFixed(0)}k cache`}
+                            </p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                            {costData.totals.costUsd !== undefined ? (
+                                <span className="text-lg font-bold tabular-nums tracking-tight text-foreground">
+                                    ${costData.totals.costUsd.toFixed(2)}
+                                </span>
+                            ) : (
+                                <span className="text-xs text-muted-foreground">{t('modelProviders.costNoPricing')}</span>
+                            )}
+                            <ChevronDown className={cn('ml-1 inline h-4 w-4 text-muted-foreground/50 transition-transform', costExpanded && 'rotate-180')}/>
+                        </div>
+                    </div>
+                    {/* 展开区：按供应商分列条形 */}
+                    {costExpanded && (
+                        <div className="mt-3.5 space-y-2 border-t border-border/40 pt-3">
+                            {costData.byProvider.map((row) => {
+                                const pct = costData.totals.costUsd && row.costUsd !== undefined
+                                    ? Math.max(2, Math.round((row.costUsd / costData.totals.costUsd) * 100))
+                                    : null;
+                                return (
+                                    <div key={row.providerId} className="space-y-1">
+                                        <div className="flex items-center gap-2 text-xs">
+                                            <span className="min-w-0 flex-1 truncate font-medium">{row.label}</span>
+                                            <span className="tabular-nums text-muted-foreground">
+                                                {row.executions} {t('modelProviders.costExecUnit')}
+                                            </span>
+                                            <span className="w-20 text-right tabular-nums">
+                                                {row.costUsd !== undefined ? `$${row.costUsd.toFixed(4)}` : '—'}
+                                            </span>
+                                        </div>
+                                        {/* 占比条（有成本数据时） */}
+                                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/50">
+                                            <div
+                                                className={cn('h-full rounded-full', row.hasPricing ? 'bg-primary/70' : 'bg-muted-foreground/30')}
+                                                style={{width: pct !== null ? `${pct}%` : '100%'}}
+                                            />
+                                        </div>
+                                        {!row.hasPricing && (
+                                            <p className="text-[10px] text-muted-foreground/60">{t('modelProviders.costRowNoPricing')}</p>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* 主体：列表 + 右侧内容 */}
+            <div className="flex-1 flex gap-4 min-h-0 mt-4">
                 {/* 左侧供应商列表 */}
-                <div className="w-80 flex flex-col flex-shrink-0">
-                    <div className="flex items-center justify-between mb-2">
-                        <span
-                            className="text-xs font-medium text-muted-foreground">{t('modelProviders.providers')}</span>
-                        <span className="text-[11px] text-muted-foreground/70" title={configFile}>
+                <div className="w-[300px] flex flex-col flex-shrink-0">
+                    <div className="flex items-center justify-between mb-2.5 px-0.5">
+                        <span className="text-xs font-medium text-muted-foreground">
+                            {t('modelProviders.providers')}
+                            <span className="ml-1.5 tabular-nums text-muted-foreground/60">{providers.length}</span>
+                        </span>
+                        <span className="text-[11px] text-muted-foreground/50" title={configFile}>
                             {configFile ? t('modelProviders.configFileLabel') : ''}
                         </span>
                     </div>
@@ -440,87 +613,78 @@ export default function ModelProvidersPage() {
                             </div>
                         )}
                         {!loading && providers.length === 0 && (
-                            <div className="flex flex-col items-center justify-center py-8 gap-2">
-                                <Server className="h-8 w-8 text-muted-foreground/50"/>
-                                <p className="text-xs text-muted-foreground text-center">{t('modelProviders.noProviders')}</p>
+                            <div className="flex flex-col items-center justify-center py-10 gap-2.5">
+                                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-muted/40">
+                                    <Server className="h-6 w-6 text-muted-foreground/40"/>
+                                </span>
+                                <p className="text-xs text-muted-foreground text-center leading-relaxed">
+                                    {t('modelProviders.noProviders')}
+                                </p>
+                                <Button size="sm" variant="outline" onClick={startCreate}>
+                                    <Plus className="h-3.5 w-3.5 mr-1"/>
+                                    {t('modelProviders.add')}
+                                </Button>
                             </div>
                         )}
                         {providers.map((provider) => {
-                            const Icon = KIND_ICONS[provider.kind] ?? Cpu;
                             const sourceBadge = SOURCE_BADGE[provider.source] ?? SOURCE_BADGE.manual;
+                            const selected = editing?.id === provider.id;
                             return (
                                 <Card
                                     key={provider.id}
                                     className={cn(
-                                        'cursor-pointer transition-all duration-150 hover:border-primary/50',
-                                        editing?.id === provider.id && 'border-primary ring-1 ring-primary/20',
+                                        'group cursor-pointer border transition-all duration-200 hover:border-primary/40 hover:shadow-sm',
+                                        selected && 'border-primary/60 ring-1 ring-primary/20',
                                     )}
                                     onClick={() => startEdit(provider)}
                                 >
-                                    <CardContent className="p-3">
-                                        {/* 标题行：图标 + 名称 + 启用状态点 */}
-                                        <div className="flex items-center gap-2">
-                                            <Icon className="h-4 w-4 text-primary flex-shrink-0"/>
-                                            <span
-                                                className="text-sm font-medium flex-1 truncate">{provider.label}</span>
-                                            <span
-                                                className={cn(
-                                                    'h-2.5 w-2.5 rounded-full flex-shrink-0',
-                                                    provider.enabled ? 'bg-emerald-500' : 'bg-muted-foreground/30',
-                                                )}
-                                                title={provider.enabled ? t('modelProviders.on') : t('modelProviders.off')}
-                                            />
+                                    <CardContent className="p-3.5">
+                                        {/* 标题行：品牌瓦片 + 名称 + 启用状态点 */}
+                                        <div className="flex items-center gap-3">
+                                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary/25 to-primary/5 text-sm font-bold text-primary ring-1 ring-inset ring-primary/15">
+                                                {(provider.label || provider.id).charAt(0).toUpperCase()}
+                                            </span>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className="text-sm font-medium truncate">
+                                                        {provider.label}
+                                                    </span>
+                                                    <span
+                                                        className={cn(
+                                                            'h-2 w-2 shrink-0 rounded-full',
+                                                            provider.enabled ? 'bg-emerald-500' : 'bg-muted-foreground/30',
+                                                        )}
+                                                        title={provider.enabled ? t('modelProviders.on') : t('modelProviders.off')}
+                                                    />
+                                                </div>
+                                                <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-muted-foreground/80">
+                                                    <span className="rounded bg-muted/70 px-1 font-mono text-[10px]">
+                                                        {provider.protocol ?? provider.kind}
+                                                    </span>
+                                                    <span className="tabular-nums">
+                                                        {t('modelProviders.modelCount', {count: provider.models.length})}
+                                                    </span>
+                                                    {provider.defaultModel && (
+                                                        <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400"/>
+                                                    )}
+                                                </div>
+                                            </div>
                                         </div>
-                                        {/* 徽标行：来源 + 模型数 + 默认模型 + pi 兼容 */}
-                                        <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                                            <Badge variant={sourceBadge.variant} className="text-[10px]">
-                                                {t(sourceBadge.labelKey)}
-                                            </Badge>
-                                            <Badge variant="outline" className="text-[10px]">
-                                                {t('modelProviders.modelCount', {count: provider.models.length})}
-                                            </Badge>
-                                            {provider.defaultModel && (
-                                                <Badge
-                                                    variant="outline"
-                                                    className="text-[10px] gap-0.5 border-amber-500/40 text-amber-600"
-                                                    title={provider.defaultModel}
-                                                >
-                                                    <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400"/>
-                                                    {t('modelProviders.defaultBadge')}
-                                                </Badge>
-                                            )}
-                                            {/* pi 类型记录：兼容模式徽标（运行时注入 key，建议迁移 pi 原生配置） */}
-                                            {provider.kind === 'pi' && (
-                                                <Badge
-                                                    variant="outline"
-                                                    className="text-[10px] border-amber-500/40 text-amber-600"
-                                                    title={t('modelProviders.piCompatHint')}
-                                                >
-                                                    {t('modelProviders.piCompatBadge')}
-                                                </Badge>
-                                            )}
-                                            <span
-                                                className="text-[11px] text-muted-foreground truncate font-mono">{provider.id}</span>
-                                        </div>
-                                        <div className="flex items-center gap-2 mt-2 text-[11px] text-muted-foreground">
-                                            <KeyRound className="h-3 w-3 flex-shrink-0"/>
+                                        {/* key / baseUrl 行 */}
+                                        <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-muted-foreground/80">
+                                            <KeyRound className="h-3 w-3 shrink-0"/>
                                             {provider.hasApiKey
-                                                ? <span className="font-mono">{provider.apiKeyMasked}</span>
+                                                ? <span className="font-mono truncate">{provider.apiKeyMasked}</span>
                                                 : <span>{t('modelProviders.noApiKey')}</span>
                                             }
                                         </div>
                                         {provider.baseUrl && (
-                                            <p className="text-[11px] text-muted-foreground/80 mt-1 truncate font-mono">
+                                            <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground/60">
                                                 {provider.baseUrl}
                                             </p>
                                         )}
-                                        <p className="text-[11px] text-muted-foreground/70 mt-1 truncate">
-                                            {provider.models.length > 0
-                                                ? provider.models.join(', ')
-                                                : t('modelProviders.noModels')}
-                                        </p>
-                                        {/* 操作行：测试连接（已存凭据）/ 删除 */}
-                                        <div className="mt-2.5 flex items-center gap-1">
+                                        {/* 操作行：hover 显现（测试连接 / 删除） */}
+                                        <div className="mt-2.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
                                             <Button
                                                 variant="ghost"
                                                 size="icon"
@@ -548,6 +712,11 @@ export default function ModelProvidersPage() {
                                             >
                                                 <Trash2 className="h-3.5 w-3.5"/>
                                             </Button>
+                                            <span className="ml-auto">
+                                                <Badge variant={sourceBadge.variant} className="text-[9px]">
+                                                    {t(sourceBadge.labelKey)}
+                                                </Badge>
+                                            </span>
                                         </div>
                                     </CardContent>
                                 </Card>
@@ -556,355 +725,453 @@ export default function ModelProvidersPage() {
                     </div>
                 </div>
 
-                {/* 右侧表单 */}
-                {(creating || editing) ? (
-                    <Card className="flex-1 overflow-y-auto">
-                        <div className="p-4">
-                            <h3 className="text-sm font-medium mb-4">
-                                {creating
-                                    ? t('modelProviders.addTitle')
-                                    : t('modelProviders.editTitle', {name: editing?.label ?? editing?.id})}
-                            </h3>
-                            <div className="space-y-5">
-                                {/* ── 分区：基础信息（卡片化，glass 风格同 Card 组件） ── */}
-                                <section className="space-y-3 rounded-xl glass-card p-4">
-                                    <div>
-                                        <h4 className="text-sm font-medium">
-                                            {t('modelProviders.sectionBasic')}
-                                        </h4>
-                                        <p className="text-xs text-muted-foreground mt-0.5">
-                                            {t('modelProviders.sectionBasicHint')}
+                {/* 右侧内容区：预设画廊（新建第一屏）/ 表单 / 空态 */}
+                <div className="flex-1 min-w-0">
+                    {creating && galleryMode ? (
+                        /* ── 预设画廊：新建第一屏 ── */
+                        <Card className="h-full overflow-y-auto">
+                            <div className="p-5">
+                                <div className="flex items-center gap-2.5 mb-4">
+                                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                                        <Sparkles className="h-3.5 w-3.5"/>
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                        <h3 className="text-sm font-semibold">{t('modelProviders.presetGalleryTitle')}</h3>
+                                        <p className="text-[11px] text-muted-foreground">
+                                            {t('modelProviders.presetGalleryHint')}
                                         </p>
                                     </div>
-                                    {/* 类型：按钮组（视觉选择器） */}
-                                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                                        {KIND_OPTIONS.map((k) => {
-                                            const KindIcon = KIND_ICONS[k.value];
-                                            const active = form.kind === k.value;
-                                            return (
-                                                <button
-                                                    key={k.value}
-                                                    type="button"
-                                                    onClick={() => handleKindChange(k.value)}
-                                                    className={cn(
-                                                        'flex flex-col items-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs transition-colors',
-                                                        active
-                                                            ? 'border-primary bg-primary/10 font-medium text-primary'
-                                                            : 'border-border text-muted-foreground hover:border-primary/40 hover:text-foreground',
-                                                    )}
-                                                >
-                                                    <KindIcon className="h-4 w-4"/>
-                                                    {k.label}
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-                                    {/* pi 类型引导：供应商与凭证以 pi 原生体系为准 */}
-                                    {form.kind === 'pi' && (
-                                        <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-600">
-                                            <AlertCircle className="h-3.5 w-3.5 mt-0.5 flex-shrink-0"/>
-                                            <p>{t('modelProviders.piCompatHint')}</p>
-                                        </div>
-                                    )}
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                        <div>
-                                            <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                                                {t('modelProviders.id')}
-                                            </label>
-                                            <Input
-                                                value={form.id}
-                                                onChange={(e) => setField('id', e.target.value)}
-                                                disabled={!!editing}
-                                                placeholder="my-provider"
-                                                className="font-mono"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                                                {t('modelProviders.label')}
-                                            </label>
-                                            <Input
-                                                value={form.label}
-                                                onChange={(e) => setField('label', e.target.value)}
-                                                placeholder={t('modelProviders.labelPlaceholder')}
-                                            />
-                                        </div>
-                                    </div>
-                                </section>
-
-                                {/* ── 分区：连接（卡片化；测试连接按钮与结果也在此就近展示） ── */}
-                                <section className="space-y-3 rounded-xl glass-card p-4">
-                                    <div>
-                                        <h4 className="text-sm font-medium">
-                                            {t('modelProviders.sectionConnection')}
-                                        </h4>
-                                        <p className="text-xs text-muted-foreground mt-0.5">
-                                            {t('modelProviders.sectionConnectionHint')}
-                                        </p>
-                                    </div>
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                        <div>
-                                            <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                                                {t('modelProviders.apiKey')}
-                                            </label>
-                                            <Input
-                                                type="password"
-                                                value={form.apiKey}
-                                                onChange={(e) => setField('apiKey', e.target.value)}
-                                                placeholder={editing
-                                                    ? t('modelProviders.apiKeyEditPlaceholder')
-                                                    : t('modelProviders.apiKeyPlaceholder')}
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                                                {t('modelProviders.baseUrl')}
-                                                <span className="ml-1 font-normal text-muted-foreground/60">
-                                                    ({t('modelProviders.optional')})
-                                                </span>
-                                            </label>
-                                            <Input
-                                                value={form.baseUrl}
-                                                onChange={(e) => setField('baseUrl', e.target.value)}
-                                                placeholder="https://api.deepseek.com"
-                                            />
-                                        </div>
-                                    </div>
-                                </section>
-
-                                {/* ── 分区：模型（卡片化） ── */}
-                                <section className="space-y-3 rounded-xl glass-card p-4">
-                                    <div className="flex items-center gap-2">
-                                        <div className="mr-auto">
-                                            <h4 className="text-sm font-medium">
-                                                {t('modelProviders.sectionModels')}
-                                            </h4>
-                                            <p className="text-xs text-muted-foreground mt-0.5">
-                                                {t('modelProviders.sectionModelsHint')}
-                                            </p>
-                                        </div>
-                                        <Button
-                                            variant="outline"
-                                            size="sm"
-                                            onClick={fetchModels}
-                                            disabled={fetchingModels}
-                                        >
-                                            {fetchingModels
-                                                ? <Loader2 className="h-4 w-4 mr-1 animate-spin"/>
-                                                : <Sparkles className="h-4 w-4 mr-1"/>}
-                                            {fetchingModels
-                                                ? t('modelProviders.fetchingModels')
-                                                : t('modelProviders.fetchModels')}
+                                    <Button variant="outline" size="sm" onClick={() => setGalleryMode(false)}>
+                                        <PenLine className="h-3.5 w-3.5 mr-1"/>
+                                        {t('modelProviders.presetManual')}
+                                    </Button>
+                                </div>
+                                <PresetGallery onPick={applyPreset}/>
+                            </div>
+                        </Card>
+                    ) : (creating || editing) ? (
+                        /* ── 表单 ── */
+                        <Card className="h-full overflow-y-auto">
+                            <div className="p-5">
+                                <div className="flex items-center gap-2.5 mb-5">
+                                    {creating && (
+                                        <Button variant="ghost" size="icon" className="h-7 w-7"
+                                                onClick={() => setGalleryMode(true)}
+                                                title={t('modelProviders.presetBack')}>
+                                            <ArrowLeft className="h-4 w-4"/>
                                         </Button>
-                                    </div>
-                                    {fetchError && (
-                                        <p className="text-xs text-destructive">{fetchError}</p>
                                     )}
-                                    {/* 候选模型（端点返回，点击切换选中） */}
-                                    {modelCandidates.length > 0 && (
-                                        <div className="rounded-lg border border-border/60 bg-muted/20 p-2.5">
-                                            <p className="text-[11px] text-muted-foreground mb-1.5">
-                                                {t('modelProviders.candidatesHint')}
-                                            </p>
-                                            <div className="flex flex-wrap gap-1.5">
-                                                {modelCandidates.map((m) => {
-                                                    const picked = modelsList.includes(m);
+                                    <h3 className="text-sm font-medium">
+                                        {creating
+                                            ? t('modelProviders.addTitle')
+                                            : t('modelProviders.editTitle', {name: editing?.label ?? editing?.id})}
+                                    </h3>
+                                </div>
+                                <div className="space-y-5">
+                                    {/* ── 分区：基础信息 ── */}
+                                    <FormSection
+                                        icon={Cpu}
+                                        title={t('modelProviders.sectionBasic')}
+                                        hint={t('modelProviders.sectionBasicHint')}
+                                    >
+                                        {/* 类型：按钮组（视觉选择器） */}
+                                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                                            {KIND_OPTIONS.map((k) => {
+                                                const KindIcon = KIND_ICONS[k.value];
+                                                const active = form.kind === k.value;
+                                                return (
+                                                    <button
+                                                        key={k.value}
+                                                        type="button"
+                                                        onClick={() => handleKindChange(k.value)}
+                                                        className={cn(
+                                                            'flex flex-col items-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs transition-colors',
+                                                            active
+                                                                ? 'border-primary bg-primary/10 font-medium text-primary'
+                                                                : 'border-border text-muted-foreground hover:border-primary/40 hover:text-foreground',
+                                                        )}
+                                                    >
+                                                        <KindIcon className="h-4 w-4"/>
+                                                        {k.label}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                        {/* pi 类型引导：供应商与凭证以 pi 原生体系为准 */}
+                                        {form.kind === 'pi' && (
+                                            <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-600">
+                                                <AlertCircle className="h-3.5 w-3.5 mt-0.5 flex-shrink-0"/>
+                                                <p>{t('modelProviders.piCompatHint')}</p>
+                                            </div>
+                                        )}
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                            <div>
+                                                <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                                                    {t('modelProviders.id')}
+                                                </label>
+                                                <Input
+                                                    value={form.id}
+                                                    onChange={(e) => setField('id', e.target.value)}
+                                                    disabled={!!editing}
+                                                    placeholder="my-provider"
+                                                    className="font-mono"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                                                    {t('modelProviders.label')}
+                                                </label>
+                                                <Input
+                                                    value={form.label}
+                                                    onChange={(e) => setField('label', e.target.value)}
+                                                    placeholder={t('modelProviders.labelPlaceholder')}
+                                                />
+                                            </div>
+                                        </div>
+                                        {/* API 协议：分段选择器（'' = 自动按 kind 推断） */}
+                                        <div>
+                                            <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                                                {t('modelProviders.protocolLabel')}
+                                            </label>
+                                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                                                {PROTOCOL_OPTIONS.map((opt) => {
+                                                    const active = form.protocol === opt.value;
                                                     return (
                                                         <button
-                                                            key={m}
+                                                            key={opt.value || 'auto'}
                                                             type="button"
-                                                            onClick={() => (picked ? removeModel(m) : addModel(m))}
+                                                            onClick={() => setField('protocol', opt.value)}
                                                             className={cn(
-                                                                'rounded-full border px-2.5 py-1 font-mono text-xs transition-colors',
-                                                                picked
+                                                                'rounded-lg border px-2.5 py-2 text-left transition-colors',
+                                                                active
                                                                     ? 'border-primary bg-primary/10 text-primary'
                                                                     : 'border-border text-muted-foreground hover:border-primary/40 hover:text-foreground',
                                                             )}
                                                         >
-                                                            {m}
+                                                            <span className={cn('block text-xs font-medium', active && 'text-primary')}>
+                                                                {opt.label}
+                                                            </span>
+                                                            <span className="block text-[10px] text-muted-foreground/70">
+                                                                {opt.hint}
+                                                            </span>
                                                         </button>
                                                     );
                                                 })}
                                             </div>
                                         </div>
-                                    )}
-                                    {/* 已选模型 chips */}
-                                    <div className="flex flex-wrap items-center gap-1.5 min-h-[2rem]">
-                                        {modelsList.length === 0 && (
-                                            <span className="text-xs text-muted-foreground/60">
-                                                {t('modelProviders.noModelsSelected')}
-                                            </span>
-                                        )}
-                                        {modelsList.map((m) => (
-                                            <span
-                                                key={m}
+                                    </FormSection>
+
+                                    {/* ── 分区：连接 ── */}
+                                    <FormSection
+                                        icon={Globe}
+                                        title={t('modelProviders.sectionConnection')}
+                                        hint={t('modelProviders.sectionConnectionHint')}
+                                        actions={
+                                            <Button variant="outline" size="sm" onClick={testConnection} disabled={testingForm}>
+                                                {testingForm
+                                                    ? <Loader2 className="h-4 w-4 mr-1 animate-spin"/>
+                                                    : <PlugZap className="h-4 w-4 mr-1"/>}
+                                                {testingForm ? t('modelProviders.testing') : t('modelProviders.testConnection')}
+                                            </Button>
+                                        }
+                                    >
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                            <div>
+                                                <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                                                    {t('modelProviders.apiKey')}
+                                                </label>
+                                                <Input
+                                                    type="password"
+                                                    value={form.apiKey}
+                                                    onChange={(e) => setField('apiKey', e.target.value)}
+                                                    placeholder={editing
+                                                        ? t('modelProviders.apiKeyEditPlaceholder')
+                                                        : t('modelProviders.apiKeyPlaceholder')}
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                                                    {t('modelProviders.baseUrl')}
+                                                    <span className="ml-1 font-normal text-muted-foreground/60">
+                                                        ({t('modelProviders.optional')})
+                                                    </span>
+                                                </label>
+                                                <Input
+                                                    value={form.baseUrl}
+                                                    onChange={(e) => setField('baseUrl', e.target.value)}
+                                                    placeholder="https://api.deepseek.com"
+                                                    className="font-mono"
+                                                />
+                                            </div>
+                                        </div>
+                                        {/* 测试连接结果（就近展示） */}
+                                        {testResult && (
+                                            <div
                                                 className={cn(
-                                                    'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-xs',
-                                                    form.defaultModel === m
-                                                        ? 'border-amber-500/50 bg-amber-500/10'
-                                                        : 'border-primary/40 bg-primary/5',
+                                                    'flex items-start gap-2 rounded-lg border p-2.5 text-xs',
+                                                    testResult.ok
+                                                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600'
+                                                        : 'border-destructive/50 bg-destructive/10 text-destructive',
                                                 )}
                                             >
-                                                {m}
-                                                {/* 星标 = 设为默认模型（单选语义，写入 defaultModel 字段） */}
-                                                <button
-                                                    type="button"
-                                                    onClick={() => toggleDefaultModel(m)}
-                                                    className={cn(
-                                                        'transition-colors',
-                                                        form.defaultModel === m
-                                                            ? 'text-amber-500'
-                                                            : 'text-muted-foreground/40 hover:text-amber-500',
-                                                    )}
-                                                    title={form.defaultModel === m
-                                                        ? t('modelProviders.unsetDefault')
-                                                        : t('modelProviders.setDefault')}
-                                                >
-                                                    <Star
-                                                        className={cn('h-3 w-3', form.defaultModel === m && 'fill-current')}/>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => removeModel(m)}
-                                                    className="text-muted-foreground hover:text-destructive"
-                                                    title={t('modelProviders.removeModel')}
-                                                >
-                                                    <X className="h-3 w-3"/>
-                                                </button>
-                                            </span>
-                                        ))}
-                                    </div>
-                                    {/* 手动添加 */}
-                                    <Input
-                                        value={modelInput}
-                                        onChange={(e) => setModelInput(e.target.value)}
-                                        onKeyDown={(e) => {
-                                            if (e.key === 'Enter') {
-                                                e.preventDefault();
-                                                addModel(modelInput);
-                                                setModelInput('');
-                                            }
-                                        }}
-                                        placeholder={t('modelProviders.addModelPlaceholder')}
-                                        className="font-mono"
-                                    />
-                                    {/* 默认模型 */}
-                                    <div>
-                                        <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                                            {t('modelProviders.defaultModel')}
-                                            <span className="ml-2 font-normal text-muted-foreground/60">
-                                                {t('modelProviders.defaultModelHint')}
-                                            </span>
-                                        </label>
-                                        {modelsList.length > 0 ? (
-                                            <select
-                                                value={form.defaultModel}
-                                                onChange={(e) => setField('defaultModel', e.target.value)}
-                                                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                                            >
-                                                <option value="">{t('modelProviders.defaultModelNone')}</option>
-                                                {modelsList.map((m) => (
-                                                    <option key={m} value={m}>{m}</option>
-                                                ))}
-                                            </select>
-                                        ) : (
-                                            <Input
-                                                value={form.defaultModel}
-                                                onChange={(e) => setField('defaultModel', e.target.value)}
-                                                placeholder="deepseek-chat / …"
-                                                className="font-mono"
-                                            />
+                                                {testResult.ok
+                                                    ? <span className="mt-px flex-shrink-0">✓</span>
+                                                    : <AlertCircle className="h-3.5 w-3.5 mt-px flex-shrink-0"/>}
+                                                <p>{testResult.message}</p>
+                                            </div>
                                         )}
-                                    </div>
-                                </section>
+                                    </FormSection>
 
-                                {/* ── 分区：高级（折叠，默认收起；卡片化与其他分区一致） ── */}
-                                <details className="rounded-xl glass-card">
-                                    <summary
-                                        className="cursor-pointer select-none px-4 py-2.5 text-xs font-medium text-muted-foreground">
-                                        {t('modelProviders.sectionAdvanced')}
-                                    </summary>
-                                    <div className="px-4 pb-4">
-                                        <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                                            {t('modelProviders.env')}
-                                        </label>
-                                        <textarea
-                                            value={form.env}
-                                            onChange={(e) => setField('env', e.target.value)}
-                                            placeholder={t('modelProviders.envPlaceholder')}
-                                            rows={3}
-                                            className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none"
-                                        />
-                                    </div>
-                                </details>
-
-                                {/* ── 测试连接结果（绿色成功 / 红色失败） ── */}
-                                {testResult && (
-                                    <div
-                                        className={cn(
-                                            'flex items-start gap-2 rounded-lg border p-2.5 text-xs',
-                                            testResult.ok
-                                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600'
-                                                : 'border-destructive/50 bg-destructive/10 text-destructive',
-                                        )}
+                                    {/* ── 分区：模型 ── */}
+                                    <FormSection
+                                        icon={Gauge}
+                                        title={t('modelProviders.sectionModels')}
+                                        hint={t('modelProviders.sectionModelsHint')}
+                                        actions={
+                                            <Button variant="outline" size="sm" onClick={fetchModels} disabled={fetchingModels}>
+                                                {fetchingModels
+                                                    ? <Loader2 className="h-4 w-4 mr-1 animate-spin"/>
+                                                    : <Sparkles className="h-4 w-4 mr-1"/>}
+                                                {fetchingModels
+                                                    ? t('modelProviders.fetchingModels')
+                                                    : t('modelProviders.fetchModels')}
+                                            </Button>
+                                        }
                                     >
-                                        {testResult.ok
-                                            ? <span className="mt-px flex-shrink-0">✓</span>
-                                            : <AlertCircle className="h-3.5 w-3.5 mt-px flex-shrink-0"/>}
-                                        <p>{testResult.message}</p>
-                                    </div>
-                                )}
+                                        {fetchError && (
+                                            <p className="text-xs text-destructive">{fetchError}</p>
+                                        )}
+                                        {/* 候选模型（端点返回，点击切换选中；v2 带元数据种子徽标） */}
+                                        {modelCandidates.length > 0 && (
+                                            <div className="rounded-lg border border-border/60 bg-muted/20 p-2.5">
+                                                <p className="text-[11px] text-muted-foreground mb-1.5">
+                                                    {t('modelProviders.candidatesHint')}
+                                                </p>
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {modelCandidates.map((m) => {
+                                                        const picked = modelsList.includes(m.id);
+                                                        return (
+                                                            <button
+                                                                key={m.id}
+                                                                type="button"
+                                                                onClick={() => (picked ? removeModel(m.id) : addModel(m))}
+                                                                title={m.contextWindow
+                                                                    ? t('modelProviders.candidateMetaHint', {
+                                                                        window: (m.contextWindow / 1000).toFixed(0) + 'k',
+                                                                    })
+                                                                    : m.id}
+                                                                className={cn(
+                                                                    'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-xs transition-colors',
+                                                                    picked
+                                                                        ? 'border-primary bg-primary/10 text-primary'
+                                                                        : 'border-border text-muted-foreground hover:border-primary/40 hover:text-foreground',
+                                                                )}
+                                                            >
+                                                                {m.id}
+                                                                {m.contextWindow && (
+                                                                    <span className="rounded-full bg-muted px-1.5 text-[10px] font-sans text-muted-foreground">
+                                                                        {(m.contextWindow / 1000).toFixed(0)}k
+                                                                    </span>
+                                                                )}
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+                                        )}
+                                        {/* 已选模型 chips（v2：元数据内联摘要 + 可展开编辑器） */}
+                                        <div className="space-y-1.5">
+                                            <div className="flex flex-wrap items-center gap-1.5 min-h-[2rem]">
+                                                {modelsList.length === 0 && (
+                                                    <span className="text-xs text-muted-foreground/60">
+                                                        {t('modelProviders.noModelsSelected')}
+                                                    </span>
+                                                )}
+                                                {modelsList.map((m) => {
+                                                    const summary = metaSummary(m);
+                                                    return (
+                                                        <span
+                                                            key={m}
+                                                            className={cn(
+                                                                'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-xs',
+                                                                form.defaultModel === m
+                                                                    ? 'border-amber-500/50 bg-amber-500/10'
+                                                                    : 'border-primary/40 bg-primary/5',
+                                                            )}
+                                                        >
+                                                            {m}
+                                                            {/* 元数据内联摘要（已配置时直接可见） */}
+                                                            {summary && (
+                                                                <span className="font-sans text-[10px] text-muted-foreground/70">
+                                                                    · {summary}
+                                                                </span>
+                                                            )}
+                                                            {/* 元数据编辑：展开/收起 contextWindow + 定价 */}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setMetaExpanded(metaExpanded === m ? null : m)}
+                                                                className={cn(
+                                                                    'transition-colors',
+                                                                    summary
+                                                                        ? 'text-primary/70 hover:text-primary'
+                                                                        : 'text-muted-foreground/40 hover:text-primary',
+                                                                )}
+                                                                title={t('modelProviders.metaEdit')}
+                                                            >
+                                                                <Settings2 className="h-3 w-3"/>
+                                                            </button>
+                                                            {/* 星标 = 设为默认模型（单选语义，写入 defaultModel 字段） */}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => toggleDefaultModel(m)}
+                                                                className={cn(
+                                                                    'transition-colors',
+                                                                    form.defaultModel === m
+                                                                        ? 'text-amber-500'
+                                                                        : 'text-muted-foreground/40 hover:text-amber-500',
+                                                                )}
+                                                                title={form.defaultModel === m
+                                                                    ? t('modelProviders.unsetDefault')
+                                                                    : t('modelProviders.setDefault')}
+                                                            >
+                                                                <Star
+                                                                    className={cn('h-3 w-3', form.defaultModel === m && 'fill-current')}/>
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => removeModel(m)}
+                                                                className="text-muted-foreground hover:text-destructive"
+                                                                title={t('modelProviders.removeModel')}
+                                                            >
+                                                                <X className="h-3 w-3"/>
+                                                            </button>
+                                                        </span>
+                                                    );
+                                                })}
+                                            </div>
+                                            {/* 展开的 chip：元数据编辑器（contextWindow / 定价） */}
+                                            {metaExpanded && form.modelMeta[metaExpanded] && (
+                                                <ModelMetaEditor
+                                                    draft={form.modelMeta[metaExpanded]}
+                                                    hasSeed={!!(modelCandidates.find((c) => c.id === metaExpanded)?.contextWindow)}
+                                                    onChange={(next) => setField('modelMeta', {
+                                                        ...form.modelMeta,
+                                                        [metaExpanded]: next,
+                                                    })}
+                                                />
+                                            )}
+                                        </div>
+                                        {/* 手动添加 */}
+                                        <Input
+                                            value={modelInput}
+                                            onChange={(e) => setModelInput(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter') {
+                                                    e.preventDefault();
+                                                    addModel({id: modelInput.trim()});
+                                                    setModelInput('');
+                                                }
+                                            }}
+                                            placeholder={t('modelProviders.addModelPlaceholder')}
+                                            className="font-mono"
+                                        />
+                                        {/* 默认模型 */}
+                                        <div>
+                                            <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                                                {t('modelProviders.defaultModel')}
+                                                <span className="ml-2 font-normal text-muted-foreground/60">
+                                                    {t('modelProviders.defaultModelHint')}
+                                                </span>
+                                            </label>
+                                            {modelsList.length > 0 ? (
+                                                <select
+                                                    value={form.defaultModel}
+                                                    onChange={(e) => setField('defaultModel', e.target.value)}
+                                                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                                >
+                                                    <option value="">{t('modelProviders.defaultModelNone')}</option>
+                                                    {modelsList.map((m) => (
+                                                        <option key={m} value={m}>{m}</option>
+                                                    ))}
+                                                </select>
+                                            ) : (
+                                                <Input
+                                                    value={form.defaultModel}
+                                                    onChange={(e) => setField('defaultModel', e.target.value)}
+                                                    placeholder="deepseek-chat / …"
+                                                    className="font-mono"
+                                                />
+                                            )}
+                                        </div>
+                                    </FormSection>
 
-                                {/* ── 底部操作 ── */}
-                                <div className="flex items-center gap-2 border-t border-border/60 pt-3">
-                                    <input
-                                        type="checkbox"
-                                        checked={form.enabled}
-                                        onChange={(e) => setField('enabled', e.target.checked)}
-                                        className="rounded border-input"
-                                        id="provider-enabled-check"
-                                    />
-                                    <label htmlFor="provider-enabled-check" className="text-sm">
-                                        {t('modelProviders.enabled')}
-                                    </label>
-                                    <div className="ml-auto flex gap-2">
-                                        {/* 测试连接：用表单当前凭据探测，不落盘 */}
-                                        <Button
-                                            variant="outline"
-                                            size="sm"
-                                            onClick={testConnection}
-                                            disabled={testingForm}
-                                        >
-                                            {testingForm
-                                                ? <Loader2 className="h-4 w-4 mr-1 animate-spin"/>
-                                                : <PlugZap className="h-4 w-4 mr-1"/>}
-                                            {testingForm
-                                                ? t('modelProviders.testing')
-                                                : t('modelProviders.testConnection')}
-                                        </Button>
-                                        <Button onClick={handleSave} size="sm" disabled={saving}>
-                                            {saving
-                                                ? <Loader2 className="h-4 w-4 mr-1 animate-spin"/>
-                                                : <Save className="h-4 w-4 mr-1"/>}
-                                            {creating ? t('common.create') : t('common.save')}
-                                        </Button>
-                                        <Button variant="outline" size="sm" onClick={cancelForm}>
-                                            <X className="h-4 w-4 mr-1"/>
-                                            {t('common.cancel')}
-                                        </Button>
+                                    {/* ── 分区：高级（折叠，默认收起） ── */}
+                                    <details className="rounded-xl glass-card">
+                                        <summary
+                                            className="flex cursor-pointer select-none items-center gap-2.5 px-4 py-3 text-xs font-medium text-muted-foreground">
+                                            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-muted/70">
+                                                <SlidersHorizontal className="h-3.5 w-3.5"/>
+                                            </span>
+                                            {t('modelProviders.sectionAdvanced')}
+                                        </summary>
+                                        <div className="px-4 pb-4">
+                                            <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                                                {t('modelProviders.env')}
+                                            </label>
+                                            <textarea
+                                                value={form.env}
+                                                onChange={(e) => setField('env', e.target.value)}
+                                                placeholder={t('modelProviders.envPlaceholder')}
+                                                rows={3}
+                                                className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none"
+                                            />
+                                        </div>
+                                    </details>
+
+                                    {/* ── 底部操作 ── */}
+                                    <div className="flex items-center gap-2 border-t border-border/60 pt-4">
+                                        <input
+                                            type="checkbox"
+                                            checked={form.enabled}
+                                            onChange={(e) => setField('enabled', e.target.checked)}
+                                            className="rounded border-input"
+                                            id="provider-enabled-check"
+                                        />
+                                        <label htmlFor="provider-enabled-check" className="text-sm">
+                                            {t('modelProviders.enabled')}
+                                        </label>
+                                        <div className="ml-auto flex gap-2">
+                                            <Button onClick={handleSave} size="sm" disabled={saving}>
+                                                {saving
+                                                    ? <Loader2 className="h-4 w-4 mr-1 animate-spin"/>
+                                                    : <Save className="h-4 w-4 mr-1"/>}
+                                                {creating ? t('common.create') : t('common.save')}
+                                            </Button>
+                                            <Button variant="outline" size="sm" onClick={cancelForm}>
+                                                <X className="h-4 w-4 mr-1"/>
+                                                {t('common.cancel')}
+                                            </Button>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
-                        </div>
-                    </Card>
-                ) : (
-                    <Card className="flex-1 flex items-center justify-center">
-                        <div className="flex flex-col items-center gap-3">
-                            <Cpu className="h-10 w-10 text-muted-foreground/30"/>
-                            <p className="text-sm text-muted-foreground">{t('modelProviders.emptyState')}</p>
-                        </div>
-                    </Card>
-                )}
+                        </Card>
+                    ) : (
+                        /* ── 空态 ── */
+                        <Card className="h-full flex items-center justify-center">
+                            <div className="flex flex-col items-center gap-3">
+                                <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-muted/40">
+                                    <Cpu className="h-7 w-7 text-muted-foreground/30"/>
+                                </span>
+                                <p className="text-sm text-muted-foreground">{t('modelProviders.emptyState')}</p>
+                                <Button size="sm" onClick={startCreate}>
+                                    <Plus className="h-4 w-4 mr-1"/>
+                                    {t('modelProviders.add')}
+                                </Button>
+                            </div>
+                        </Card>
+                    )}
+                </div>
             </div>
         </div>
     );

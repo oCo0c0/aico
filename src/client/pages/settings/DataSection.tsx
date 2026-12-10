@@ -37,7 +37,8 @@ import type {
     ModelProvidersListResponse,
     SafeModelProviderRecord,
 } from '../../types/model-provider-types';
-import {Card, CardContent, CardHeader, CardTitle} from '../../components/ui/card';
+import {Card, CardContent} from '../../components/ui/card';
+import {SectionHeader} from './SectionHeader';
 
 /** 导出文件格式版本 */
 const EXPORT_VERSION = 1;
@@ -405,7 +406,9 @@ export function DataSection() {
                         baseUrl: typeof provider.baseUrl === 'string' ? provider.baseUrl : undefined,
                         env: isStringRecord(provider.env) ? provider.env : undefined,
                         models: Array.isArray(provider.models)
-                            ? provider.models.filter((m): m is string => typeof m === 'string')
+                            ? (provider.models as unknown[]).filter(
+                                (m): m is string | Record<string, unknown> =>
+                                    typeof m === 'string' || (!!m && typeof m === 'object'))
                             : undefined,
                         defaultModel: typeof provider.defaultModel === 'string' ? provider.defaultModel : undefined,
                         source: typeof provider.source === 'string'
@@ -507,12 +510,14 @@ export function DataSection() {
 
     return (
         <div className="h-full overflow-y-auto p-6">
-            <div className="mx-auto max-w-2xl space-y-4">
+            <div className="mx-auto max-w-2xl space-y-5">
+                <SectionHeader
+                    icon={Database}
+                    title={t('settings.nav.data')}
+                    description={t('settings.data.description')}
+                />
                 <Card>
-                    <CardHeader>
-                        <CardTitle className="text-base">{t('settings.nav.data')}</CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-4">
+                    <CardContent className="space-y-4 pt-6">
                         <p className="text-sm leading-relaxed text-muted-foreground">
                             {t('settings.data.description')}
                         </p>

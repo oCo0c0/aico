@@ -26,6 +26,7 @@ import {cn} from '../lib/utils';
 import {Button} from '../components/ui/button';
 import {Input} from '../components/ui/input';
 import {Card} from '../components/ui/card';
+import {SectionHeader} from './settings/SectionHeader';
 import {
     Plus,
     Trash2,
@@ -212,7 +213,14 @@ export default function SkillsPage() {
                 </div>
             )}
 
-            <div className="flex-1 flex gap-4 min-h-0">
+            {/* 页头：与设置中心其他分区一致 */}
+            <SectionHeader
+                icon={Zap}
+                title={t('skills.title')}
+                description={t('skills.subtitle')}
+            />
+
+            <div className="flex-1 flex gap-4 min-h-0 mt-4">
                 {/* === 左侧：技能列表 === */}
                 <div className="w-64 flex flex-col flex-shrink-0">
                     {/* 新建技能按钮 + 刷新按钮 */}

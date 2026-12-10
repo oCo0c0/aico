@@ -10,7 +10,7 @@
 
 import {useState, useEffect} from 'react';
 import {useAppStore} from '../stores/app-store';
-import {X, Bot, Terminal, Sparkles, Check, Loader2} from 'lucide-react';
+import {X, Bot, Terminal, Sparkles, Check, Loader2, Route} from 'lucide-react';
 import {Button} from './ui/button';
 
 /** 推理强度选项 */
@@ -60,17 +60,21 @@ type ModelSettings = {
 export function ModelConfigModal({open, onClose}: ModelConfigModalProps) {
     const activeProvider = useAppStore((s) => s.cliProvider.active);
     const modelConfig = useAppStore((s) => s.cliProvider.modelConfig);
+    const routing = useAppStore((s) => s.cliProvider.routing);
     const providerCatalog = useAppStore((s) => s.providerCatalog);
     const availableModels = useAppStore((s) => s.availableModels);
     const piMeta = useAppStore((s) => s.piMeta);
     const fetchModelConfig = useAppStore((s) => s.fetchModelConfig);
     const fetchAvailableModels = useAppStore((s) => s.fetchAvailableModels);
     const saveModelConfig = useAppStore((s) => s.saveModelConfig);
+    const saveModelRouting = useAppStore((s) => s.saveModelRouting);
     const setModelConfig = useAppStore((s) => s.setModelConfig);
 
     const [saving, setSaving] = useState(false);
+    // 场景路由草稿（打开时从 store 同步；保存时提交）
+    const [routingDraft, setRoutingDraft] = useState<{main?: string; light?: string}>({});
 
-    // 弹窗打开时加载最新配置和可用模型（串行避免覆盖）
+    // 弹窗打开时加载最新配置和可用模型（串行避免覆盖）；同步路由草稿
     useEffect(() => {
         if (!open) return;
         (async () => {
@@ -78,6 +82,11 @@ export function ModelConfigModal({open, onClose}: ModelConfigModalProps) {
             await fetchAvailableModels();
         })();
     }, [open, fetchModelConfig, fetchAvailableModels]);
+
+    // 配置加载后同步路由草稿（fetchModelConfig 完成后 routing 更新触发）
+    useEffect(() => {
+        setRoutingDraft(routing);
+    }, [routing]);
 
     if (!open) return null;
 
@@ -88,11 +97,15 @@ export function ModelConfigModal({open, onClose}: ModelConfigModalProps) {
     const config: ModelSettings = modelConfig[activeProvider] ?? {};
     const modelOptions = availableModels[activeProvider];
 
-    /** 保存当前 Provider 配置 */
+    /** 保存当前 Provider 配置与场景路由 */
     const handleSave = async () => {
         setSaving(true);
         try {
             await saveModelConfig(activeProvider, config);
+            // 路由有变更时一并提交（未变更跳过，避免无谓的缓存失效）
+            if (JSON.stringify(routingDraft) !== JSON.stringify(routing)) {
+                await saveModelRouting(routingDraft);
+            }
             onClose();
         } catch {
             // 错误已在 store 中记录
@@ -140,6 +153,48 @@ export function ModelConfigModal({open, onClose}: ModelConfigModalProps) {
                         piMeta={piMeta}
                         onChange={(updates) => setModelConfig(activeProvider, updates)}
                     />
+
+                    {/* ── 场景路由：轻量调用可指向更便宜的 Provider ── */}
+                    <div className="space-y-2.5 rounded-lg border border-border/60 bg-muted/20 p-3">
+                        <div>
+                            <div className="flex items-center gap-1.5 text-sm font-medium">
+                                <Route className="h-3.5 w-3.5 text-primary"/>
+                                场景路由
+                            </div>
+                            <p className="text-xs text-muted-foreground mt-0.5">
+                                主力场景（计划/执行/agent）与轻量场景（Prompt 优化、需求摘要）可各用一个 Provider
+                            </p>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                            <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                                主力场景
+                                <select
+                                    value={routingDraft.main ?? ''}
+                                    onChange={(e) => setRoutingDraft((prev) => ({...prev, main: e.target.value || undefined}))}
+                                    className="flex h-8 w-full rounded-md border border-input bg-transparent px-2.5 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                >
+                                    <option value="">跟随当前引擎</option>
+                                    {providerCatalog.map((p) => (
+                                        <option key={p.id} value={p.id}>{p.label}</option>
+                                    ))}
+                                </select>
+                            </label>
+                            <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                                轻量场景
+                                <select
+                                    value={routingDraft.light ?? ''}
+                                    onChange={(e) => setRoutingDraft((prev) => ({...prev, light: e.target.value || undefined}))}
+                                    className="flex h-8 w-full rounded-md border border-input bg-transparent px-2.5 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                >
+                                    <option value="">跟随主力</option>
+                                    {providerCatalog.map((p) => (
+                                        <option key={p.id} value={p.id}>{p.label}</option>
+                                    ))}
+                                </select>
+                            </label>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground/70">轻量调用：Prompt 优化、需求拉取摘要。指向便宜模型可显著降成本</p>
+                    </div>
                 </div>
 
                 {/* 底部按钮 */}

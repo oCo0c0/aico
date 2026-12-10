@@ -1,41 +1,55 @@
 /**
  * @module model-provider-types
- * @description 模型供应商配置的类型定义与常量
+ * @description 模型供应商配置的类型定义与常量（服务端侧）
  *
- * 定义本项目自有模型供应商配置体系的核心数据结构，供
- * model-provider-store（存储）、model-provider-import（导入）、
- * 以及路由层共同使用。避免循环依赖。
+ * API 契约类型单源自 `src/shared/model-provider-contract.ts`（前后端共享），
+ * 本文件只保留服务端内部结构：磁盘记录（v2）、写入输入、文件根结构。
  */
 
-/** 模型供应商种类 */
-export type ModelProviderKind = 'claude' | 'codex' | 'pi' | 'custom';
-
-/** 记录来源：external=外部 CLI 导入 / manual=用户手动添加 / builtin=内置 */
-export type ModelProviderSource = 'external' | 'manual' | 'builtin';
+export * from '../../shared/model-provider-contract.js';
+import type {
+    ModelEntry,
+    ModelProviderKind,
+    ModelProviderSource,
+    ProviderProtocol,
+} from '../../shared/model-provider-contract.js';
 
 /**
- * 单个模型供应商配置记录
- *
- * 统一承载 API Key、Base URL、可用模型列表等字段。
- * apiKey 在磁盘上为密文，内存中（读取出）为明文，序列化输出到 API 时会被脱敏。
+ * 旧记录（无 protocol 字段）的协议推断。
+ * 历史 custom 记录全部经 claude 引擎走 Anthropic 兼容端点，因此推断为 anthropic。
+ */
+export function inferProtocol(kind: ModelProviderKind): ProviderProtocol | undefined {
+    switch (kind) {
+        case 'claude':
+        case 'custom':
+            return 'anthropic';
+        case 'pi':
+            return 'pi-native';
+        default:
+            return undefined; // codex：引擎自有账号体系
+    }
+}
+
+/**
+ * 磁盘上的供应商记录（v2）。
+ * 磁盘原始 JSON 可能仍是 v1（models 为 string[]），由 store.loadFile 归一化为本结构。
+ * apiKey 在磁盘上为密文，内存中（读取出）为明文，序列化输出到 API 时被脱敏。
  */
 export interface ModelProviderRecord {
-    /** 唯一标识。claude/codex 直接使用 kind，pi 使用 `pi:<provider>`，custom 可自定义 */
     id: string;
-    /** 供应商种类 */
     kind: ModelProviderKind;
-    /** 显示名称 */
     label: string;
-    /** 是否启用 */
     enabled: boolean;
+    /** API 协议（v2；旧记录 load 时按 kind 推断回填，save 落盘） */
+    protocol?: ProviderProtocol;
     /** API Key（磁盘密文，内存明文） */
     apiKey?: string;
     /** API Base URL */
     baseUrl?: string;
     /** 额外环境变量（如中转代理、组织 ID 等） */
     env?: Record<string, string>;
-    /** 可用模型列表 */
-    models: string[];
+    /** 模型列表（v2 元数据；旧文件 string[] 由 store 归一化） */
+    models: ModelEntry[];
     /** 默认模型 */
     defaultModel?: string;
     /** 记录来源 */
@@ -48,11 +62,9 @@ export interface ModelProviderRecord {
     updatedAt: string;
 }
 
-/** models.json 文件根结构 */
+/** models.json 文件根结构。version=2 起启用 ModelEntry；load 兼容 version=1 */
 export interface ModelProvidersFile {
-    /** 文件结构版本，便于未来迁移 */
-    version: 1;
-    /** 供应商记录数组 */
+    version: 1 | 2;
     providers: ModelProviderRecord[];
 }
 
@@ -61,9 +73,10 @@ export interface ModelProvidersFile {
  *
  * models / env 为可选：值为 undefined 表示「不修改该字段」，由 store.upsert 保留旧值，
  * 避免 API 部分更新误清空已有配置；创建时缺省分别回落为 [] / 不设置。
+ * models 元素允许 string（快捷添加，只填模型名）或完整 ModelEntry。
  */
 export type ModelProviderInput = Omit<ModelProviderRecord, 'models' | 'env' | 'updatedAt'> & {
-    models?: string[];
+    models?: Array<string | ModelEntry>;
     env?: Record<string, string>;
     updatedAt?: string;
 };

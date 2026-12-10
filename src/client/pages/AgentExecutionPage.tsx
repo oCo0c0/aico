@@ -149,6 +149,7 @@ export default function AgentExecutionPage() {
     const logsByExecution = useAppStore((s) => s.agents.logsByExecution);
     const setAgentExecutionLogs = useAppStore((s) => s.setAgentExecutionLogs);
     const setContextUsage = useAppStore((s) => s.setContextUsage);
+    const setTokenUsage = useAppStore((s) => s.setTokenUsage);
     const removeAgentExecutionLogs = useAppStore((s) => s.removeAgentExecutionLogs);
     const setActiveAgentExecution = useAppStore((s) => s.setActiveAgentExecution);
 
@@ -301,8 +302,9 @@ export default function AgentExecutionPage() {
             setWorkspacePath(data.workspacePath);
             // 用历史日志初始化该执行的分桶（多 Agent 隔离：每个任务只读自己的桶）
             setAgentExecutionLogs(id, data.logs || []);
-            // 恢复上次持久化的上下文用量（刷新后指示器不空）
+            // 恢复上次持久化的上下文用量（刷新后指示器不空）与 token 用量累计（成本徽标）
             if (data.contextUsage) setContextUsage(id, data.contextUsage);
+            if (data.tokenUsage) setTokenUsage(id, data.tokenUsage);
             // 记录当前活跃执行
             setActiveAgentExecution(id);
             // 记忆「最后打开的任务」所在分组：下次进入页面时仅展开该分组（其余折叠）
@@ -939,6 +941,7 @@ export default function AgentExecutionPage() {
     // 日志消息（当前执行分桶 → LogMessageData[]，供 LogViewer 渲染；多 Agent 并行互不混入）
     const currentLogs = activeId ? (logsByExecution[activeId] || []) : [];
     const contextUsage = useAppStore((s) => s.agents.contextUsage);
+    const tokenUsage = useAppStore((s) => s.agents.tokenUsage);
     const logMessages = useParsedLogs(currentLogs, {finalizeRunning: isDone});
     // 本次产出：写类工具（Write/Edit/MultiEdit/NotebookEdit）成功变更的文件（执行结束后展示）
     const deliverables = useMemo(() => deliverableFilesFromMessages(logMessages), [logMessages]);
@@ -1197,6 +1200,7 @@ export default function AgentExecutionPage() {
                                     <ContextIndicator
                                         logs={currentLogs}
                                         usage={activeId ? contextUsage[activeId] : undefined}
+                                        tokenUsage={activeId ? tokenUsage[activeId] : undefined}
                                         onSuggestNewSession={handleNewSession}
                                     />
                                 </div>

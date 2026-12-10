@@ -79,6 +79,7 @@ export function useWebSocket() {
     const addAgentLog = useAppStore((s) => s.addAgentLog);
     const addAgentLogToExecution = useAppStore((s) => s.addAgentLogToExecution);
     const setContextUsage = useAppStore((s) => s.setContextUsage);
+    const setTokenUsage = useAppStore((s) => s.setTokenUsage);
 
     /**
      * WebSocket 消息处理回调
@@ -426,11 +427,33 @@ export function useWebSocket() {
 
                     // 上下文用量（引擎真实 usage）→ store，输入框上方指示器显示 已用/窗口
                     case 'agent-execution:usage': {
-                        const u = message.data as {executionId?: string; usedTokens?: number; contextWindow?: number} | undefined;
-                        if (typeof u?.executionId === 'string' && typeof u.usedTokens === 'number' && u.usedTokens > 0) {
+                        const u = message.data as {
+                            executionId?: string;
+                            usedTokens?: number;
+                            contextWindow?: number;
+                            tokenUsage?: {
+                                inputTokens?: number;
+                                outputTokens?: number;
+                                cacheReadTokens?: number;
+                                cacheWriteTokens?: number;
+                            };
+                        } | undefined;
+                        if (typeof u?.executionId !== 'string') break;
+                        if (typeof u.usedTokens === 'number' && u.usedTokens > 0) {
                             setContextUsage(u.executionId, {
                                 usedTokens: u.usedTokens,
                                 contextWindow: typeof u.contextWindow === 'number' ? u.contextWindow : 0,
+                                updatedAt: new Date().toISOString(),
+                            });
+                        }
+                        // v2：token 拆分（服务端已累计；成本由详情接口带回）
+                        const tu = u.tokenUsage;
+                        if (tu && (typeof tu.inputTokens === 'number' || typeof tu.outputTokens === 'number')) {
+                            setTokenUsage(u.executionId, {
+                                inputTokens: tu.inputTokens ?? 0,
+                                outputTokens: tu.outputTokens ?? 0,
+                                cacheReadTokens: tu.cacheReadTokens ?? 0,
+                                cacheWriteTokens: tu.cacheWriteTokens ?? 0,
                                 updatedAt: new Date().toISOString(),
                             });
                         }

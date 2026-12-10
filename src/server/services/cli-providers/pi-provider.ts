@@ -31,6 +31,7 @@ import {existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFil
 import {getErrorMessage} from '../../utils/error-utils.js';
 import {APP_DATA_DIR} from '../../utils/constants.js';
 import {ModelProviderStore} from '../model-provider-store.js';
+import {PI_PROVIDER_ENV_KEYS} from '../provider-presets.js';
 import {resolvePiPermissionMode} from '../permission-mapping.js';
 import {getMcpGateway} from '../../platform/mcp-gateway.js';
 import {
@@ -382,38 +383,6 @@ export function extractMcpServersWhitelist(
     return undefined;
 }
 
-/**
- * 「模型供应商页」provider id → pi 认可的 API key 环境变量名
- * @description 仅映射帮助文档明示的变量；未列出的提供商走 pi 自身
- * 的 ~/.pi/agent/auth.json / OAuth。
- */
-const PI_PROVIDER_ENV_KEYS: Record<string, string> = {
-    anthropic: 'ANTHROPIC_API_KEY',
-    openai: 'OPENAI_API_KEY',
-    deepseek: 'DEEPSEEK_API_KEY',
-    google: 'GEMINI_API_KEY',
-    groq: 'GROQ_API_KEY',
-    openrouter: 'OPENROUTER_API_KEY',
-    xai: 'XAI_API_KEY',
-    mistral: 'MISTRAL_API_KEY',
-    fireworks: 'FIREWORKS_API_KEY',
-    together: 'TOGETHER_API_KEY',
-    cerebras: 'CEREBRAS_API_KEY',
-    nvidia: 'NVIDIA_API_KEY',
-    baseten: 'BASETEN_API_KEY',
-    zai: 'ZAI_API_KEY',
-    'zai-cn': 'ZAI_CODING_CN_API_KEY',
-    minimax: 'MINIMAX_API_KEY',
-    moonshot: 'MOONSHOT_API_KEY',
-    kimi: 'KIMI_API_KEY',
-    qwen: 'QWEN_TOKEN_PLAN_API_KEY',
-    'qwen-cn': 'QWEN_TOKEN_PLAN_CN_API_KEY',
-    xiaomi: 'XIAOMI_API_KEY',
-    azure: 'AZURE_OPENAI_API_KEY',
-    opencode: 'OPENCODE_API_KEY',
-    cloudflare: 'CLOUDFLARE_API_KEY',
-};
-
 /** 单工具执行看门狗：超限强制中止本次运行 */
 const TOOL_WATCHDOG_MS = 10 * 60 * 1000;
 /** 整轮运行看门狗（兜底：事件流彻底沉寂的病态场景） */
@@ -570,8 +539,11 @@ export class PiProvider implements CLIProvider {
                     if (rec.kind !== 'pi' || !rec.enabled) continue;
                     const providerId = rec.id.startsWith('pi:') ? rec.id.slice(3) : rec.id;
                     const known = new Set(models.filter((m) => m.provider === providerId).map((m) => m.id));
-                    const customModels = rec.models?.length ? rec.models : rec.defaultModel ? [rec.defaultModel] : [];
-                    for (const modelId of customModels) {
+                    // v2：rec.models 为 ModelEntry[]，归一到模型 id 后并入
+                    const customModelIds = rec.models?.length
+                        ? rec.models.map((m) => m.id)
+                        : rec.defaultModel ? [rec.defaultModel] : [];
+                    for (const modelId of customModelIds) {
                         if (known.has(modelId)) continue;
                         known.add(modelId);
                         models.push({provider: providerId, id: modelId, name: modelId});
@@ -819,10 +791,24 @@ export class PiProvider implements CLIProvider {
                     // 上下文用量：模型返回的真实 usage（与 pi 自身压缩触发同口径：input+output+cacheRead+cacheWrite）
                     if (finished?.role === 'assistant' && finished.usage && finished.stopReason !== 'error' && finished.stopReason !== 'aborted') {
                         const u = finished.usage;
+                        const inputTok = Number(u.input) || 0;
+                        const outputTok = Number(u.output) || 0;
                         const used = Number(u.totalTokens)
-                            || (Number(u.input) + Number(u.output) + Number(u.cacheRead) + Number(u.cacheWrite));
+                            || (inputTok + outputTok + (Number(u.cacheRead) || 0) + (Number(u.cacheWrite) || 0));
                         if (used > 0) {
-                            options?.onOutput?.('', {type: 'usage', usedTokens: used, contextWindow: lastContextWindow});
+                            options?.onOutput?.('', {
+                                type: 'usage',
+                                usedTokens: used,
+                                contextWindow: lastContextWindow,
+                                // v2：原始 token 拆分（成本闭环累加计费）。
+                                // 仅在拆分字段非零时注入（totalTokens 兜底场景可能只有汇总值）
+                                ...(inputTok > 0 || outputTok > 0 ? {
+                                    inputTokens: inputTok,
+                                    outputTokens: outputTok,
+                                    cacheReadTokens: Number(u.cacheRead) || 0,
+                                    cacheWriteTokens: Number(u.cacheWrite) || 0,
+                                } : {}),
+                            });
                         }
                     }
                     flushThinking();
@@ -1104,7 +1090,7 @@ export class PiProvider implements CLIProvider {
             if (rec) {
                 return {
                     provider: rec.id.startsWith('pi:') ? rec.id.slice(3) : rec.id,
-                    model: model || rec.defaultModel || rec.models?.[0],
+                    model: model || rec.defaultModel || rec.models?.[0]?.id,
                 };
             }
         } catch {

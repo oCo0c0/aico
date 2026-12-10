@@ -14,7 +14,7 @@
  */
 
 import {useMemo} from 'react';
-import {AlertCircle, Activity} from 'lucide-react';
+import {AlertCircle, Activity, Coins} from 'lucide-react';
 import {estimateTokens, calculateUsagePercentage, getUsageTheme, formatTokenCount} from '../lib/token-estimator';
 import {cn} from '../lib/utils';
 
@@ -25,6 +25,16 @@ export interface ContextUsageLike {
     contextWindow: number;
 }
 
+/** token 用量累计 + 估算成本（与服务端 AgentExecution.tokenUsage 同构；成本闭环 v2） */
+export interface TokenUsageLike {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    /** 累计成本（USD）；模型未配置定价时缺省 */
+    costUsd?: number;
+}
+
 interface ContextIndicatorProps {
     /** 会话日志内容（无 usage 时用于估算 token） */
     logs?: string[];
@@ -32,6 +42,8 @@ interface ContextIndicatorProps {
     logText?: string;
     /** 引擎报告的真实用量（优先于估算） */
     usage?: ContextUsageLike | null;
+    /** token 用量累计与估算成本（可选；显示为成本徽标） */
+    tokenUsage?: TokenUsageLike | null;
     /** 估算模式下的最大 token 容量（默认 1M，与主流模型对齐） */
     maxTokens?: number;
     /** 自定义类名 */
@@ -47,6 +59,7 @@ export default function ContextIndicator({
     logs,
     logText,
     usage,
+    tokenUsage,
     maxTokens = DEFAULT_WINDOW,
     className = '',
     onSuggestNewSession,
@@ -101,8 +114,23 @@ export default function ContextIndicator({
                 </div>
             </div>
 
-            {/* 文本：已用 234K / 1.0M · 23% */}
+            {/* 文本：已用 234K / 1.0M · 23%（下方可选成本徽标） */}
             <div className="flex flex-col">
+                {tokenUsage && (tokenUsage.inputTokens > 0 || tokenUsage.outputTokens > 0) && (
+                    <span
+                        className="mb-0.5 inline-flex items-center gap-1 self-start rounded-full border border-border/60 bg-muted/30 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground"
+                        title={`${formatTokenCount(tokenUsage.inputTokens)} in · ${formatTokenCount(tokenUsage.outputTokens)} out${
+                            (tokenUsage.cacheReadTokens ?? 0) + (tokenUsage.cacheWriteTokens ?? 0) > 0
+                                ? ` · ${formatTokenCount((tokenUsage.cacheReadTokens ?? 0) + (tokenUsage.cacheWriteTokens ?? 0))} cache`
+                                : ''
+                        }`}
+                    >
+                        <Coins className="h-3 w-3"/>
+                        {tokenUsage.costUsd !== undefined
+                            ? `$${tokenUsage.costUsd.toFixed(4)}`
+                            : '成本未配置'}
+                    </span>
+                )}
                 <div className="flex items-center gap-2">
                     {isEmpty ? (
                         <span className="text-xs text-muted-foreground">暂无对话</span>

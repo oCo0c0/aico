@@ -11,7 +11,8 @@
   },
   "include": [
     "src/client/**/*",
-    "src/types/**/*"
+    "src/types/**/*",
+    "src/shared/**/*"
   ],
   "exclude": [
     "node_modules",

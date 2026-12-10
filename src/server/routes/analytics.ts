@@ -6,6 +6,9 @@
 import {Router} from 'express';
 import type {AnalyticsService} from '../services/analytics-service.js';
 import type {MemoryService} from '../services/memory/memory-service.js';
+import {AgentExecutionStore} from '../services/agent-execution-store.js';
+import {ModelProviderStore} from '../services/model-provider-store.js';
+import {aggregateCostByProvider, type CostAggregation} from '../services/cost-analytics.js';
 import {getErrorMessage} from '../utils/error-utils.js';
 
 /**
@@ -165,6 +168,44 @@ export function createAnalyticsRoutes(
             res.json(entry);
         } catch (err) {
             res.status(500).json({code: 'MEMORY_ERROR', message: getErrorMessage(err)});
+        }
+    });
+
+    /**
+     * GET /api/analytics/cost
+     * @description 模型成本按供应商聚合（agent-executions 的 tokenUsage + 供应商页模型定价）
+     * @query limit - 参与聚合的最近执行数（默认 200）
+     */
+    router.get('/cost', async (req, res) => {
+        try {
+            const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 200, 1), 1000);
+            const store = AgentExecutionStore.getInstance();
+            const summaries = await store.list();
+            // list 返回 Summary（无 tokenUsage），逐条 get 全量并按更新时间倒序截取
+            const withUsage = [];
+            for (const s of summaries) {
+                const full = await store.get(s.id);
+                if (full?.tokenUsage) withUsage.push(full);
+            }
+            withUsage.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+            const recent = withUsage.slice(0, limit);
+
+            // 模型定价索引（全部启用记录的 models）
+            const modelIndex = new Map();
+            try {
+                for (const rec of new ModelProviderStore().list()) {
+                    if (rec.enabled === false) continue;
+                    for (const m of rec.models ?? []) modelIndex.set(m.id, m);
+                }
+            } catch { /* 定价索引失败 → 全部无定价，token 照聚 */ }
+
+            const aggregation: CostAggregation = aggregateCostByProvider({executions: recent, modelIndex});
+            res.json({
+                ...aggregation,
+                window: {considered: withUsage.length, aggregated: recent.length, limit},
+            });
+        } catch (err) {
+            res.status(500).json({code: 'COST_ANALYTICS_ERROR', message: getErrorMessage(err)});
         }
     });
 

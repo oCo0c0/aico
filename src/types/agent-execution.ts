@@ -80,6 +80,13 @@ export interface AgentExecution extends AgentExecutionSummary {
      */
     sessionEngine?: string;
     /**
+     * 本次执行使用的模型供应商记录 id（内置引擎 id 或 kind=custom 记录 id）。
+     * 成本按供应商聚合的归属依据；早于 v2 的历史记录缺省（聚合时回落 sessionEngine）。
+     */
+    providerId?: string;
+    /** 本次执行使用的模型名（activeId 对应配置或记录的 defaultModel；成本估算补齐用） */
+    model?: string;
+    /**
      * 运行中排队的用户回复（尚未消费）。
      * 排队期间不写入 logs——消费时（自动续跑/立即处理/手动 start）
      * 由 coordinator 统一落日志，保证消息上屏时机=实际执行时机。
@@ -90,4 +97,14 @@ export interface AgentExecution extends AgentExecutionSummary {
      * 与 pi 压缩触发 / Claude 自动压缩同口径；usedTokens=0 或 contextWindow 未知时前端回落估算。
      */
     contextUsage?: {usedTokens: number; contextWindow: number; updatedAt: string};
+    /** 模型用量累计（v2 成本闭环；引擎报告原始 token 时累加，按次累加非覆盖） */
+    tokenUsage?: {
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+        cacheWriteTokens: number;
+        /** 累计成本（USD，按模型定价估算；无定价时缺省） */
+        costUsd?: number;
+        updatedAt: string;
+    };
 }

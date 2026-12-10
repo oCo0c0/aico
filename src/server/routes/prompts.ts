@@ -99,7 +99,9 @@ export function createPromptsRoutes(cliRunnerService: CLIRunnerService): Router 
                     },
                     {
                         workspacePath: cwd,
-                        // 轻量调用：降低推理强度（跨 Provider 通用），并关闭扩展思考（Claude 专用，其他 Provider 忽略）
+                        // 轻量一次性调用：走场景路由的轻量 Provider（routing.light，缺省同主力），
+                        // 降低推理强度（跨 Provider 通用），并关闭扩展思考（Claude 专用，其他 Provider 忽略）
+                        scenario: 'light',
                         reasoningEffort: 'low',
                         extendedThinking: false,
                         onOutput: (data, meta) => {

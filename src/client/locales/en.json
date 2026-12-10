@@ -507,6 +507,8 @@
     "selectFolder": "Select Workspace Folder"
   },
   "skills": {
+    "title": "AI Skills",
+    "subtitle": "View and manage builtin and external skills (SKILL.md) for engine runs",
     "newSkill": "New Skill",
     "noSkills": "No skills yet",
     "deleteConfirm": "Delete skill \"{{name}}\"?",
@@ -522,6 +524,8 @@
     "failedDelete": "Failed to delete skill"
   },
   "mcp": {
+    "title": "MCP Servers",
+    "subtitle": "Model Context Protocol tool integration: add/remove servers and test connectivity",
     "addServer": "Add Server",
     "reload": "Reload MCP servers",
     "noServers": "No servers configured",
@@ -694,10 +698,35 @@
     "unsetDefault": "Unset default model",
     "defaultBadge": "Default",
     "defaultModelHint": "Click the star on a model to set it as default",
-    "modelCount": "{{count}} model(s)"
+    "modelCount": "{{count}} model(s)",
+    "presetPicker": "New from preset",
+    "presetGalleryTitle": "Start from a preset",
+    "presetGalleryHint": "Pick a common provider to prefill kind / protocol / endpoint, or configure manually",
+    "presetManual": "Configure manually",
+    "presetBack": "Back to presets",
+    "presetEmpty": "Presets unavailable",
+    "protocolLabel": "API protocol",
+    "protocolAuto": "Auto (inferred from kind)",
+    "metaEdit": "Edit metadata",
+    "metaSeedHint": "Reference metadata prefilled (verify with the provider's pricing page)",
+    "metaContextWindow": "Context window (tokens)",
+    "metaInputPrice": "Input price ($/M tokens)",
+    "metaOutputPrice": "Output price ($/M tokens)",
+    "metaPriceUnit": "Pricing is used for cost estimation; empty fields are skipped",
+    "candidateMetaHint": "Seed metadata: context {{window}}",
+    "costTitle": "Cost Overview",
+    "costWindow": "last {{count}} executions",
+    "costNoPricing": "Configure model pricing to estimate cost",
+    "costRowNoPricing": "Models for this provider have no pricing configured; cost not included",
+    "costExecUnit": "runs"
   },
   "settings": {
     "title": "Settings",
+    "navGroup": {
+      "environment": "Environment",
+      "models": "Models & Extensions",
+      "data": "Data"
+    },
     "nav": {
       "appearance": "Appearance",
       "wallpaper": "Wallpaper",
@@ -715,6 +744,7 @@
       "ready": "AI execution pipeline ready ({{names}})",
       "notReady": "No AI CLI detected",
       "notReadyHint": "Install and log in to any ONE engine below to enable the requirement → plan → code → test pipeline. Everything else (wallpaper/settings/docs) needs none of these.",
+      "platformNote": "Checks run locally ({{platform}}); one automatic sweep after each launch",
       "engineTitle": "AI Engines (pick any one)",
       "engineHint": "Install and log in to at least one",
       "baseTitle": "Base Tools",

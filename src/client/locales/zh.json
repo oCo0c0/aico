@@ -509,6 +509,8 @@
     "selectFolder": "选择工作区文件夹"
   },
   "skills": {
+    "title": "AI 技能",
+    "subtitle": "内置与外部技能（SKILL.md）的查看与管理，供各引擎执行时调用",
     "newSkill": "新建技能",
     "noSkills": "暂无技能",
     "deleteConfirm": "删除技能「{{name}}」？",
@@ -524,6 +526,8 @@
     "failedDelete": "删除技能失败"
   },
   "mcp": {
+    "title": "MCP 服务器",
+    "subtitle": "Model Context Protocol 工具接入：服务器的增删改与连通检测",
     "addServer": "添加服务器",
     "reload": "重新加载 MCP 服务器",
     "noServers": "暂无服务器配置",
@@ -722,10 +726,35 @@
     "unsetDefault": "取消默认模型",
     "defaultBadge": "默认",
     "defaultModelHint": "点击模型星标可快捷设为默认",
-    "modelCount": "{{count}} 个模型"
+    "modelCount": "{{count}} 个模型",
+    "presetPicker": "从预设新建",
+    "presetGalleryTitle": "从预设开始",
+    "presetGalleryHint": "选择常用供应商，自动填入类型 / 协议 / 端点；或手动配置",
+    "presetManual": "手动配置",
+    "presetBack": "返回预设列表",
+    "presetEmpty": "预设加载失败或为空",
+    "protocolLabel": "API 协议",
+    "protocolAuto": "自动（按类型推断）",
+    "metaEdit": "编辑元数据",
+    "metaSeedHint": "已带入参考元数据（以官网为准，可修改）",
+    "metaContextWindow": "上下文窗口 (tokens)",
+    "metaInputPrice": "输入价 ($/M tokens)",
+    "metaOutputPrice": "输出价 ($/M tokens)",
+    "metaPriceUnit": "定价用于成本估算；留空则不参与计算",
+    "candidateMetaHint": "种子元数据：上下文 {{window}}",
+    "costTitle": "成本概览",
+    "costWindow": "最近 {{count}} 次执行",
+    "costNoPricing": "为模型配置定价后可估算成本",
+    "costRowNoPricing": "该供应商的模型未配置定价，成本未计入",
+    "costExecUnit": "次"
   },
   "settings": {
     "title": "设置",
+    "navGroup": {
+      "environment": "环境",
+      "models": "模型与扩展",
+      "data": "数据"
+    },
     "nav": {
       "appearance": "外观",
       "wallpaper": "壁纸",
@@ -743,6 +772,7 @@
       "ready": "AI 执行链路就绪（{{names}}）",
       "notReady": "未检测到任何 AI CLI",
       "notReadyHint": "安装下方任意一个 AI 引擎并完成登录后，「需求 → 计划 → 代码 → 测试」执行链路即可运行。应用其余功能（壁纸/设置/文档解析）无需这些环境。",
+      "platformNote": "检测在本机执行（{{platform}}），每次启动后自动体检一次",
       "engineTitle": "AI 执行引擎（三选一）",
       "engineHint": "至少安装并登录其中一个",
       "baseTitle": "基础工具",

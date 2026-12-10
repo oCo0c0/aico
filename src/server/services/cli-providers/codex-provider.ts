@@ -410,7 +410,34 @@ export class CodexProvider implements CLIProvider {
                         break;
                     }
 
-                    case 'turn.completed':
+                    case 'turn.completed': {
+                        // v2：token 用量（SDK Usage 字段静态确认：input/cached_input/cache_write/output）。
+                        // 语义与 claude bridge 对齐：input/cacheRead/cacheWrite 拆分上报，成本估算同口径。
+                        const usage = (event as {
+                            usage?: {
+                                input_tokens?: number;
+                                cached_input_tokens?: number;
+                                cache_write_input_tokens?: number;
+                                output_tokens?: number;
+                            };
+                        }).usage;
+                        if (usage && typeof usage.input_tokens === 'number') {
+                            const inputTok = usage.input_tokens || 0;
+                            const outputTok = usage.output_tokens || 0;
+                            if (inputTok > 0 || outputTok > 0) {
+                                options?.onOutput?.('', {
+                                    type: 'usage',
+                                    usedTokens: inputTok + outputTok,
+                                    contextWindow: 0, // codex 未暴露窗口大小，前端回落估算
+                                    inputTokens: inputTok,
+                                    outputTokens: outputTok,
+                                    cacheReadTokens: usage.cached_input_tokens || 0,
+                                    cacheWriteTokens: usage.cache_write_input_tokens || 0,
+                                });
+                            }
+                        }
+                        break;
+                    }
                     case 'thread.started':
                         // 无需额外处理（会话指针取自 thread.id）
                         break;

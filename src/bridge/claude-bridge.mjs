@@ -274,6 +274,11 @@ async function runQueryOnce(prompt, options, requestId) {
                     sessionId,
                     usedTokens: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
                     contextWindow: claudeContextWindow(options?.model),
+                    // 原始 token 拆分（v2 用量/成本闭环；用于累加计费而非上下文占用）
+                    inputTokens: u.input_tokens || 0,
+                    outputTokens: typeof u.output_tokens === 'number' ? u.output_tokens : 0,
+                    cacheReadTokens: u.cache_read_input_tokens || 0,
+                    cacheWriteTokens: u.cache_creation_input_tokens || 0,
                 });
             }
             if (Array.isArray(content)) {

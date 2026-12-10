@@ -329,6 +329,19 @@ export interface ContextUsage {
 }
 
 /**
+ * 模型 token 用量累计（引擎报告的原始拆分 + 服务端估算成本；成本闭环 v2）
+ */
+export interface TokenUsageView {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    /** 累计成本（USD；模型未配置定价时缺省） */
+    costUsd?: number;
+    updatedAt?: string;
+}
+
+/**
  * 全局应用状态接口
  * @description 定义整个应用的完整状态树及所有 action 方法。
  *              状态按业务模块划分为：需求、工作空间、计划、执行、测试、管道、WebSocket、UI。
@@ -464,6 +477,8 @@ interface AppState {
         modelConfig: Record<string, ProviderModelSettings>;
         /** 全局工具权限模式：confirm=询问确认；acceptEdits=自动接受文件编辑；bypassPermissions=完全放行 */
         permissionMode: 'confirm' | 'acceptEdits' | 'bypassPermissions';
+        /** 场景路由：main 缺省回落 active；light 缺省回落 main（轻量调用指向便宜 Provider） */
+        routing: {main?: string; light?: string};
     };
 
     // --- 项目空间 & 多任务 ---
@@ -502,6 +517,8 @@ interface AppState {
         logsByExecution: Record<string, string[]>;
         /** 按执行ID的上下文用量（引擎真实 usage；输入框上方的指示器读这里） */
         contextUsage: Record<string, ContextUsage>;
+        /** 按执行ID的 token 用量累计（原始拆分 + 估算成本；指示器旁的成本徽标读这里） */
+        tokenUsage: Record<string, TokenUsageView>;
     };
 
     // === Action 方法 ===
@@ -607,6 +624,9 @@ interface AppState {
     setModelConfig: (provider: string, config: Partial<ProviderModelSettings>) => void;
     /** 从后端加载模型配置 */
     fetchModelConfig: () => Promise<void>;
+
+    /** 保存场景路由（main/light 两档，PUT /system/model-config 的 routing 字段） */
+    saveModelRouting: (routing: {main?: string; light?: string}) => Promise<void>;
     /** 保存模型配置到后端 */
     saveModelConfig: (provider: string, config: ProviderModelSettings) => Promise<void>;
     /** 设置全局权限模式（乐观更新，保存失败回滚） */
@@ -663,6 +683,9 @@ interface AppState {
     removeAgentExecutionLogs: (executionId: string) => void;
     /** 设置指定执行的上下文用量（WS agent-execution:usage / 详情加载时） */
     setContextUsage: (executionId: string, usage: ContextUsage) => void;
+
+    /** 设置指定执行的 token 用量累计（WS agent-execution:usage / 详情加载时） */
+    setTokenUsage: (executionId: string, usage: TokenUsageView) => void;
 }
 
 // === 辅助函数：主题持久化 ===
@@ -1090,11 +1113,13 @@ export const useAppStore = create<AppState>((set, get) => {
             // 各 Provider 的默认值由后端 Provider 自带（defaultModelSettings），fetchModelConfig 时填充
             modelConfig: {},
             // 权限模式默认询问确认，真实值由 fetchModelConfig 从后端同步
-            permissionMode: 'confirm',
+            permissionMode: 'confirm' as const,
+            // 场景路由默认空（main/light 均回落 active），真实值由 fetchModelConfig 从后端同步
+            routing: {},
         },
         projects: {list: [], active: null, loading: false},
         tasks: {list: [], activeTaskId: null, logsByTask: {}, scheduler: null},
-        agents: {executions: [], activeExecutionId: null, logs: [], logsByExecution: {}, contextUsage: {}},
+        agents: {executions: [], activeExecutionId: null, logs: [], logsByExecution: {}, contextUsage: {}, tokenUsage: {}},
 
         // === 需求管理 Actions ===
         setRequirements: (list) =>
@@ -1276,15 +1301,19 @@ export const useAppStore = create<AppState>((set, get) => {
                     activeProvider?: string;
                     models?: Record<string, ProviderModelSettings>;
                     permissionMode?: string;
+                    routing?: {main?: string; light?: string};
                 };
                 // 权限模式：仅接受后端三档合法值，缺省/非法时保持现值
                 const permissionMode = (['confirm', 'acceptEdits', 'bypassPermissions'] as const)
                     .find(m => m === data.permissionMode);
+                // 场景路由：后端缺省返回空对象，直接覆盖同步
+                const routing = data.routing ?? {};
                 set((state) => ({
                     cliProvider: {
                         ...state.cliProvider,
                         modelConfig: {...state.cliProvider.modelConfig, ...data.models},
                         ...(permissionMode ? {permissionMode} : {}),
+                        routing,
                     },
                 }));
             } catch (err) {
@@ -1315,6 +1344,25 @@ export const useAppStore = create<AppState>((set, get) => {
             } catch (err) {
                 console.error('Failed to save model config:', err);
                 throw err;
+            } finally {
+                set((state) => ({cliProvider: {...state.cliProvider, saving: false}}));
+            }
+        },
+
+        saveModelRouting: async (routing) => {
+            set((state) => ({cliProvider: {...state.cliProvider, saving: true}}));
+            try {
+                const response = await fetch('/api/system/model-config', {
+                    method: 'PUT',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({routing}),
+                });
+                if (!response.ok) throw new Error('Failed to save model routing');
+                set((state) => ({
+                    cliProvider: {...state.cliProvider, routing},
+                }));
+            } catch (err) {
+                console.error('Failed to save model routing:', err);
             } finally {
                 set((state) => ({cliProvider: {...state.cliProvider, saving: false}}));
             }
@@ -1506,6 +1554,11 @@ export const useAppStore = create<AppState>((set, get) => {
         setContextUsage: (executionId, usage) =>
             set((state) => ({
                 agents: {...state.agents, contextUsage: {...state.agents.contextUsage, [executionId]: usage}},
+            })),
+
+        setTokenUsage: (executionId, usage) =>
+            set((state) => ({
+                agents: {...state.agents, tokenUsage: {...state.agents.tokenUsage, [executionId]: usage}},
             })),
     };
 });

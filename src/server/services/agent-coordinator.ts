@@ -28,6 +28,10 @@ import {buildSkillInjections} from './skill-injection.js';
 import {buildTranscript} from '../utils/transcript.js';
 import {resolveMcpServerMap} from '../utils/skill-utils.js';
 import type {McpServerMap} from './cli-providers/types.js';
+import {ConfigService} from './config-service.js';
+import {ModelProviderStore} from './model-provider-store.js';
+import {estimateCostUsd} from './usage-cost.js';
+import type {ModelEntry} from '../../shared/model-provider-contract.js';
 
 export interface CoordinatorConfig {
     cliRunner: CLIRunnerService;
@@ -395,15 +399,40 @@ export class AgentCoordinator {
             // 结构化事件 → 写 store + 广播 rich events
             if (!meta) return;
 
-            // 上下文用量（引擎真实 usage）：持久化 + 广播，前端指示器直接显示 已用/窗口
+            // 上下文用量（引擎真实 usage）：持久化 + 广播，前端指示器直接显示 已用/窗口；
+            // v2：附带原始 token 拆分时累加计费 + 按模型定价估算成本
             if (meta.type === 'usage') {
                 const usedTokens = Number(meta.usedTokens);
                 const contextWindow = Number(meta.contextWindow) || 0;
-                if (Number.isFinite(usedTokens) && usedTokens > 0) {
+                const hasContext = Number.isFinite(usedTokens) && usedTokens > 0;
+                // 原始 token 拆分（claude bridge v2 提供；其他引擎未提供时缺省跳过）
+                const rawUsage = (typeof meta.inputTokens === 'number' || typeof meta.outputTokens === 'number')
+                    ? {
+                        inputTokens: Number(meta.inputTokens) || 0,
+                        outputTokens: Number(meta.outputTokens) || 0,
+                        cacheReadTokens: Number(meta.cacheReadTokens) || 0,
+                        cacheWriteTokens: Number(meta.cacheWriteTokens) || 0,
+                    }
+                    : undefined;
+                if (hasContext) {
                     this.store.updateContextUsage(executionId, usedTokens, contextWindow).catch(() => undefined);
+                }
+                if (rawUsage) {
+                    const costUsd = estimateCostUsd(this.resolveActiveModelEntry(), rawUsage);
+                    this.store.addTokenUsage(executionId, {
+                        ...rawUsage,
+                        ...(costUsd !== undefined ? {costUsd} : {}),
+                    }).catch(() => undefined);
+                }
+                // 广播：上下文用量与 token 拆分同一条事件下发（前端分两个 store 消费）
+                if (hasContext || rawUsage) {
                     broadcast({
                         type: 'agent-execution:usage',
-                        data: {executionId, usedTokens, contextWindow},
+                        data: {
+                            executionId,
+                            ...(hasContext ? {usedTokens, contextWindow} : {}),
+                            ...(rawUsage ? {tokenUsage: rawUsage} : {}),
+                        },
                     });
                 }
                 return;
@@ -726,6 +755,8 @@ export class AgentCoordinator {
             if (lastSessionId && latest.sessionId !== lastSessionId) {
                 latest.sessionId = lastSessionId;
                 latest.sessionEngine = this.config.cliRunner.getActiveEngineId();
+                latest.providerId = this.config.cliRunner.getActiveProviderId();
+                latest.model = this.config.cliRunner.getActiveModelId();
                 await this.store.updateFull(latest).catch(() => undefined);
             }
         }
@@ -848,6 +879,38 @@ export class AgentCoordinator {
     }
 
     /**
+     * 解析当前激活供应商/引擎正在使用的模型的元数据（成本估算用，尽力而为）。
+     * custom 记录 → defaultModel；内置引擎 → config.cliProvider.models[engineId].model；
+     * 找不到（档位别名如 sonnet / 未配置）→ undefined，成本缺省不报错。
+     */
+    private resolveActiveModelEntry(): ModelEntry | undefined {
+        try {
+            const store = new ModelProviderStore();
+            const activeId = this.config.cliRunner.getActiveProviderId();
+            const engineId = this.config.cliRunner.getActiveEngineId();
+            let modelId: string | undefined;
+            // custom 记录激活：记录自身的 defaultModel
+            const rec = store.get(activeId);
+            if (rec && rec.kind === 'custom' && rec.enabled !== false) {
+                modelId = rec.defaultModel ?? rec.models[0]?.id;
+            } else {
+                // 内置引擎：用户在模型配置里选的 model（可能是档位别名，命中不到元数据属预期降级）
+                modelId = new ConfigService().load().cliProvider?.models?.[engineId]?.model;
+            }
+            if (!modelId) return undefined;
+            // 在全部启用记录的模型表中查找（允许跨记录命中：claude 记录 vs 引擎档位名）
+            for (const r of store.list()) {
+                if (r.enabled === false) continue;
+                const hit = r.models.find((m) => m.id === modelId);
+                if (hit) return hit;
+            }
+            return undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /**
      * 调一次引擎；若因**单轮步数上限**（引擎 maxTurns）停止，则带着同一会话自动续跑下一批。
      *
      * 背景：Claude 侧 `maxTurns` 打满时 SDK 返回 `error_max_turns`，此前被当成硬失败
@@ -945,12 +1008,14 @@ export class AgentCoordinator {
             },
         );
 
-        // 保存会话指针 + 产生它的引擎（下次据此判断能否续接）
+        // 保存会话指针 + 产生它的引擎（下次据此判断能否续接）+ 供应商/模型归属（成本聚合）
         if (result.sessionId) {
             const exec = await this.store.get(executionId);
             if (exec) {
                 exec.sessionId = result.sessionId;
                 exec.sessionEngine = this.config.cliRunner.getActiveEngineId();
+                exec.providerId = this.config.cliRunner.getActiveProviderId();
+                exec.model = this.config.cliRunner.getActiveModelId();
                 await this.store.updateFull(exec);
             }
         }
