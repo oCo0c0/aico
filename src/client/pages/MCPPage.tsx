@@ -23,6 +23,7 @@ import {cn} from '../lib/utils';
 import {Button} from '../components/ui/button';
 import {Input} from '../components/ui/input';
 import {Card, CardContent} from '../components/ui/card';
+import {SectionHeader} from './settings/SectionHeader';
 import {Badge} from '../components/ui/badge';
 import {
     Plus,
@@ -345,7 +346,14 @@ export default function MCPPage() {
                 </div>
             )}
 
-            <div className="flex-1 flex gap-4 min-h-0">
+            {/* 页头：与设置中心其他分区一致 */}
+            <SectionHeader
+                icon={Plug}
+                title={t('mcp.title')}
+                description={t('mcp.subtitle')}
+            />
+
+            <div className="flex-1 flex gap-4 min-h-0 mt-4">
                 {/* 左侧面板：MCP 服务器列表 */}
                 <div className="w-80 flex flex-col flex-shrink-0">
                     <div className="flex gap-2 mb-3">

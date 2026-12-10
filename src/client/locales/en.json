@@ -507,6 +507,8 @@
     "selectFolder": "Select Workspace Folder"
   },
   "skills": {
+    "title": "AI Skills",
+    "subtitle": "View and manage builtin and external skills (SKILL.md) for engine runs",
     "newSkill": "New Skill",
     "noSkills": "No skills yet",
     "deleteConfirm": "Delete skill \"{{name}}\"?",
@@ -522,6 +524,8 @@
     "failedDelete": "Failed to delete skill"
   },
   "mcp": {
+    "title": "MCP Servers",
+    "subtitle": "Model Context Protocol tool integration: add/remove servers and test connectivity",
     "addServer": "Add Server",
     "reload": "Reload MCP servers",
     "noServers": "No servers configured",

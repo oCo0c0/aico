@@ -509,6 +509,8 @@
     "selectFolder": "选择工作区文件夹"
   },
   "skills": {
+    "title": "AI 技能",
+    "subtitle": "内置与外部技能（SKILL.md）的查看与管理，供各引擎执行时调用",
     "newSkill": "新建技能",
     "noSkills": "暂无技能",
     "deleteConfirm": "删除技能「{{name}}」？",
@@ -524,6 +526,8 @@
     "failedDelete": "删除技能失败"
   },
   "mcp": {
+    "title": "MCP 服务器",
+    "subtitle": "Model Context Protocol 工具接入：服务器的增删改与连通检测",
     "addServer": "添加服务器",
     "reload": "重新加载 MCP 服务器",
     "noServers": "暂无服务器配置",
