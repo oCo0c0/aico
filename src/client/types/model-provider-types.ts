@@ -1,59 +1,14 @@
 /**
  * @file model-provider-types.ts
- * @description 模型供应商配置的前端类型定义
+ * @description 模型供应商前端类型 —— 单源自共享契约。
  *
- * 与后端 `src/server/services/model-provider-types.ts` 对应，
- * 但只包含前端需要的「脱敏安全视图」与接口响应结构。
- * API Key 明文绝不从后端下发，前端仅拿到 hasApiKey + apiKeyMasked。
+ * 契约类型（SafeModelProviderRecord / ModelEntry / ProviderPreset / LlmUsage 等）
+ * 统一来自 `src/shared/model-provider-contract.ts`（前后端单源，不再手写第二份）；
+ * 本文件只补充接口响应结构。
  */
 
-/** 模型供应商种类 */
-export type ModelProviderKind = 'claude' | 'codex' | 'pi' | 'custom';
-
-/** 记录来源 */
-export type ModelProviderSource = 'external' | 'manual' | 'builtin';
-
-/**
- * 供应商记录的脱敏安全视图（后端下发格式）
- */
-export interface SafeModelProviderRecord {
-    id: string;
-    kind: ModelProviderKind;
-    label: string;
-    enabled: boolean;
-    /** 是否已配置 API Key */
-    hasApiKey: boolean;
-    /** API Key 掩码（如 sk-…abcd） */
-    apiKeyMasked?: string;
-    baseUrl?: string;
-    env?: Record<string, string>;
-    models: string[];
-    defaultModel?: string;
-    source: ModelProviderSource;
-    importedFrom?: string;
-    importedAt?: string;
-    updatedAt: string;
-}
-
-/** 外部数据源标识 */
-export type ExternalSourceId = 'claude' | 'codex' | 'pi';
-
-/** 外部数据源检测结果 */
-export interface ExternalSourceStatus {
-    source: ExternalSourceId;
-    label: string;
-    available: boolean;
-    paths: string[];
-    providerCount?: number;
-    error?: string;
-}
-
-/** 导入结果摘要 */
-export interface ImportSummary {
-    imported: string[];
-    skipped: ExternalSourceId[];
-    total: number;
-}
+export * from '../../shared/model-provider-contract';
+import type {ModelEntry, ProviderPreset, SafeModelProviderRecord} from '../../shared/model-provider-contract';
 
 /** GET /model-providers 响应 */
 export interface ModelProvidersListResponse {
@@ -61,16 +16,16 @@ export interface ModelProvidersListResponse {
     file: string;
 }
 
-/** GET /model-providers/detect 响应 */
-export interface DetectResponse {
-    sources: ExternalSourceStatus[];
+/** GET /model-providers/presets 响应（预设表 + 模型元数据种子，无任何密钥） */
+export interface PresetsListResponse {
+    presets: ProviderPreset[];
+    modelSeeds: Record<string, Omit<ModelEntry, 'id'>>;
 }
 
-/** POST /model-providers/import 响应 */
-export interface ImportResponse {
-    success: boolean;
-    summary: ImportSummary;
-    providers: SafeModelProviderRecord[];
+/** POST /model-providers/models/fetch 响应（v2：models 已合并元数据种子） */
+export interface ModelsFetchResponse {
+    models: ModelEntry[];
+    endpoint: string;
 }
 
 /** POST /model-providers 响应 */

@@ -694,7 +694,18 @@
     "unsetDefault": "Unset default model",
     "defaultBadge": "Default",
     "defaultModelHint": "Click the star on a model to set it as default",
-    "modelCount": "{{count}} model(s)"
+    "modelCount": "{{count}} model(s)",
+    "presetPicker": "New from preset",
+    "presetEmpty": "Presets unavailable",
+    "protocolLabel": "API protocol",
+    "protocolAuto": "Auto (inferred from kind)",
+    "metaEdit": "Edit metadata",
+    "metaSeedHint": "Reference metadata prefilled (verify with the provider's pricing page)",
+    "metaContextWindow": "Context window (tokens)",
+    "metaInputPrice": "Input price ($/M tokens)",
+    "metaOutputPrice": "Output price ($/M tokens)",
+    "metaPriceUnit": "Pricing is used for cost estimation; empty fields are skipped",
+    "candidateMetaHint": "Seed metadata: context {{window}}"
   },
   "settings": {
     "title": "Settings",

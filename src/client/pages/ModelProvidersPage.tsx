@@ -41,17 +41,25 @@ import {
     Globe,
     Star,
     PlugZap,
+    Settings2,
 } from 'lucide-react';
 import type {
     SafeModelProviderRecord,
-    ExternalSourceStatus,
     ModelProviderKind,
     ModelProviderSource,
+    ModelEntry,
+    ProviderPreset,
     ModelProvidersListResponse,
-    DetectResponse,
-    ImportResponse,
+    ModelsFetchResponse,
     UpsertResponse,
 } from '../types/model-provider-types';
+import {PresetPicker} from './settings/model-providers/PresetPicker';
+import {
+    ModelMetaEditor,
+    draftToEntry,
+    entryToDraft,
+    type ModelMetaDraft,
+} from './settings/model-providers/ModelMetaEditor';
 
 /** 供应商种类对应的图标组件 */
 const KIND_ICONS: Record<ModelProviderKind, typeof Bot> = {
@@ -76,7 +84,7 @@ const KIND_OPTIONS: { value: ModelProviderKind; label: string }[] = [
     {value: 'custom', label: 'Custom'},
 ];
 
-/** 新增/编辑表单的初始状态 */
+/** 新增/编辑表单的初始状态（v2：模型元数据走 modelMeta draft，models 文本区废除） */
 function emptyForm() {
     return {
         id: '',
@@ -85,8 +93,9 @@ function emptyForm() {
         enabled: true,
         apiKey: '',
         baseUrl: '',
+        protocol: '',
         defaultModel: '',
-        models: '',
+        modelMeta: {} as Record<string, ModelMetaDraft>,
         env: '',
     };
 }
@@ -115,9 +124,11 @@ export default function ModelProvidersPage() {
     const [saving, setSaving] = useState(false);
     const [form, setForm] = useState(emptyForm());
 
-    // 模型拉取状态（候选只供挑选，不自动写配置）
+    // 模型拉取状态（候选只供挑选，不自动写配置；v2：带元数据种子）
     const [fetchingModels, setFetchingModels] = useState(false);
-    const [modelCandidates, setModelCandidates] = useState<string[]>([]);
+    const [modelCandidates, setModelCandidates] = useState<ModelEntry[]>([]);
+    // 当前展开元数据编辑器的模型 id（chip 内切换）
+    const [metaExpanded, setMetaExpanded] = useState<string | null>(null);
     const [fetchError, setFetchError] = useState<string | null>(null);
     const [modelInput, setModelInput] = useState('');
 
@@ -168,12 +179,16 @@ export default function ModelProvidersPage() {
             enabled: provider.enabled,
             apiKey: '', // 编辑时留空 = 不修改
             baseUrl: provider.baseUrl ?? '',
+            protocol: provider.protocol ?? '',
             defaultModel: provider.defaultModel ?? '',
-            models: (provider.models ?? []).join('\n'),
+            modelMeta: Object.fromEntries(
+                (provider.models ?? []).map((m) => [m.id, entryToDraft(m)]),
+            ),
             env: Object.entries(provider.env ?? {})
                 .map(([k, v]) => `${k}=${v}`)
                 .join('\n'),
         });
+        setMetaExpanded(null);
     };
 
     /** 取消编辑/新增 */
@@ -185,6 +200,7 @@ export default function ModelProvidersPage() {
         setFetchError(null);
         setModelInput('');
         setTestResult(null);
+        setMetaExpanded(null);
     };
 
     /** 更新表单单个字段 */
@@ -205,16 +221,20 @@ export default function ModelProvidersPage() {
         return env;
     };
 
-    // --- 模型列表（chip 编辑 + 端点拉取） ---
-    const modelsList = form.models.split('\n').map((m) => m.trim()).filter(Boolean);
-    const setModels = (list: string[]) => setField('models', list.join('\n'));
-    const addModel = (id: string) => {
-        const v = id.trim();
-        if (v && !modelsList.includes(v)) setModels([...modelsList, v]);
+    // --- 模型列表（chip 编辑 + 端点拉取；v2：modelMeta 承载元数据） ---
+    const modelsList = Object.keys(form.modelMeta);
+    /** 添加模型：entry 带元数据种子时直接进 draft */
+    const addModel = (entry: ModelEntry) => {
+        if (entry.id && !modelsList.includes(entry.id)) {
+            setField('modelMeta', {...form.modelMeta, [entry.id]: entryToDraft(entry)});
+        }
     };
     const removeModel = (id: string) => {
         if (form.defaultModel === id) setField('defaultModel', ''); // 移除的是默认模型时清空标记，避免悬空引用
-        setModels(modelsList.filter((m) => m !== id));
+        const next = {...form.modelMeta};
+        delete next[id];
+        setField('modelMeta', next);
+        if (metaExpanded === id) setMetaExpanded(null);
     };
     /** 点击星标切换“设为默认模型”（单选语义：再次点击取消） */
     const toggleDefaultModel = (id: string) => {
@@ -231,12 +251,21 @@ export default function ModelProvidersPage() {
         }
     };
 
+    /** 预设选择：预填 kind/protocol/baseUrl/label/id（pi 预设规约 id=pi:<provider>） */
+    const applyPreset = (preset: ProviderPreset) => {
+        setField('kind', preset.kind);
+        setField('protocol', preset.protocol);
+        setField('baseUrl', preset.baseUrl);
+        if (!form.label.trim()) setField('label', preset.label);
+        if (creating && !form.id.trim() && preset.kind === 'pi') setField('id', `pi:${preset.id}`);
+    };
+
     /** 用表单当前凭据（未保存也可）向端点拉取模型清单；失败就地展示，可手填 */
     const fetchModels = async () => {
         setFetchingModels(true);
         setFetchError(null);
         try {
-            const resp = await apiPost<{ models: string[] }>('/model-providers/models/fetch', {
+            const resp = await apiPost<ModelsFetchResponse>('/model-providers/models/fetch', {
                 apiKey: form.apiKey.trim() || undefined,
                 baseUrl: form.baseUrl.trim() || undefined,
                 kind: form.kind,
@@ -257,7 +286,7 @@ export default function ModelProvidersPage() {
         setTestingForm(true);
         setTestResult(null);
         try {
-            const resp = await apiPost<{ models: string[] }>('/model-providers/models/fetch', {
+            const resp = await apiPost<ModelsFetchResponse>('/model-providers/models/fetch', {
                 apiKey: form.apiKey.trim() || undefined,
                 baseUrl: form.baseUrl.trim() || undefined,
                 kind: form.kind,
@@ -283,7 +312,7 @@ export default function ModelProvidersPage() {
         setError(null);
         setNotice(null);
         try {
-            const resp = await apiPost<{ models: string[] }>('/model-providers/models/fetch', {
+            const resp = await apiPost<ModelsFetchResponse>('/model-providers/models/fetch', {
                 baseUrl: provider.baseUrl || undefined,
                 kind: provider.kind,
                 id: provider.id,
@@ -321,11 +350,9 @@ export default function ModelProvidersPage() {
                 enabled: form.enabled,
                 apiKey: form.apiKey.trim() || undefined,
                 baseUrl: form.baseUrl.trim() || undefined,
+                protocol: form.protocol.trim() || undefined,
                 defaultModel: form.defaultModel.trim() || undefined,
-                models: form.models
-                    .split('\n')
-                    .map((m) => m.trim())
-                    .filter(Boolean),
+                models: Object.values(form.modelMeta).map(draftToEntry),
                 env: parseEnv(form.env),
                 // 经页面保存 = 手动维护：source 置为 manual，
                 // 避免重启时 auto-import 把 ~/.claude/settings.json 等外部配置覆盖回用户修改前的值
@@ -471,11 +498,16 @@ export default function ModelProvidersPage() {
                                                 title={provider.enabled ? t('modelProviders.on') : t('modelProviders.off')}
                                             />
                                         </div>
-                                        {/* 徽标行：来源 + 模型数 + 默认模型 + pi 兼容 */}
+                                        {/* 徽标行：来源 + 协议 + 模型数 + 默认模型 + pi 兼容 */}
                                         <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                                             <Badge variant={sourceBadge.variant} className="text-[10px]">
                                                 {t(sourceBadge.labelKey)}
                                             </Badge>
+                                            {provider.protocol && (
+                                                <Badge variant="outline" className="text-[10px] font-mono">
+                                                    {provider.protocol}
+                                                </Badge>
+                                            )}
                                             <Badge variant="outline" className="text-[10px]">
                                                 {t('modelProviders.modelCount', {count: provider.models.length})}
                                             </Badge>
@@ -516,7 +548,7 @@ export default function ModelProvidersPage() {
                                         )}
                                         <p className="text-[11px] text-muted-foreground/70 mt-1 truncate">
                                             {provider.models.length > 0
-                                                ? provider.models.join(', ')
+                                                ? provider.models.map((m) => m.id).join(', ')
                                                 : t('modelProviders.noModels')}
                                         </p>
                                         {/* 操作行：测试连接（已存凭据）/ 删除 */}
@@ -568,13 +600,17 @@ export default function ModelProvidersPage() {
                             <div className="space-y-5">
                                 {/* ── 分区：基础信息（卡片化，glass 风格同 Card 组件） ── */}
                                 <section className="space-y-3 rounded-xl glass-card p-4">
-                                    <div>
-                                        <h4 className="text-sm font-medium">
-                                            {t('modelProviders.sectionBasic')}
-                                        </h4>
-                                        <p className="text-xs text-muted-foreground mt-0.5">
-                                            {t('modelProviders.sectionBasicHint')}
-                                        </p>
+                                    <div className="flex items-center gap-2">
+                                        <div className="mr-auto">
+                                            <h4 className="text-sm font-medium">
+                                                {t('modelProviders.sectionBasic')}
+                                            </h4>
+                                            <p className="text-xs text-muted-foreground mt-0.5">
+                                                {t('modelProviders.sectionBasicHint')}
+                                            </p>
+                                        </div>
+                                        {/* 新增模式：从预设新建（预填 kind/协议/端点） */}
+                                        {creating && <PresetPicker onPick={applyPreset}/>}
                                     </div>
                                     {/* 类型：按钮组（视觉选择器） */}
                                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
@@ -629,6 +665,25 @@ export default function ModelProvidersPage() {
                                                 placeholder={t('modelProviders.labelPlaceholder')}
                                             />
                                         </div>
+                                    </div>
+                                    {/* API 协议（v2）：执行路由的依据；缺省按 kind 推断 */}
+                                    <div>
+                                        <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                                            {t('modelProviders.protocolLabel')}
+                                            <span className="ml-1 font-normal text-muted-foreground/60">
+                                                ({t('modelProviders.optional')})
+                                            </span>
+                                        </label>
+                                        <select
+                                            value={form.protocol}
+                                            onChange={(e) => setField('protocol', e.target.value)}
+                                            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                        >
+                                            <option value="">{t('modelProviders.protocolAuto')}</option>
+                                            <option value="anthropic">anthropic</option>
+                                            <option value="openai-compat">openai-compat</option>
+                                            <option value="pi-native">pi-native</option>
+                                        </select>
                                     </div>
                                 </section>
 
@@ -700,7 +755,7 @@ export default function ModelProvidersPage() {
                                     {fetchError && (
                                         <p className="text-xs text-destructive">{fetchError}</p>
                                     )}
-                                    {/* 候选模型（端点返回，点击切换选中） */}
+                                    {/* 候选模型（端点返回，点击切换选中；v2 带元数据种子徽标） */}
                                     {modelCandidates.length > 0 && (
                                         <div className="rounded-lg border border-border/60 bg-muted/20 p-2.5">
                                             <p className="text-[11px] text-muted-foreground mb-1.5">
@@ -708,27 +763,38 @@ export default function ModelProvidersPage() {
                                             </p>
                                             <div className="flex flex-wrap gap-1.5">
                                                 {modelCandidates.map((m) => {
-                                                    const picked = modelsList.includes(m);
+                                                    const picked = modelsList.includes(m.id);
                                                     return (
                                                         <button
-                                                            key={m}
+                                                            key={m.id}
                                                             type="button"
-                                                            onClick={() => (picked ? removeModel(m) : addModel(m))}
+                                                            onClick={() => (picked ? removeModel(m.id) : addModel(m))}
+                                                            title={m.contextWindow
+                                                                ? t('modelProviders.candidateMetaHint', {
+                                                                    window: (m.contextWindow / 1000).toFixed(0) + 'k',
+                                                                })
+                                                                : m.id}
                                                             className={cn(
-                                                                'rounded-full border px-2.5 py-1 font-mono text-xs transition-colors',
+                                                                'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-xs transition-colors',
                                                                 picked
                                                                     ? 'border-primary bg-primary/10 text-primary'
                                                                     : 'border-border text-muted-foreground hover:border-primary/40 hover:text-foreground',
                                                             )}
                                                         >
-                                                            {m}
+                                                            {m.id}
+                                                            {m.contextWindow && (
+                                                                <span className="rounded-full bg-muted px-1.5 text-[10px] font-sans text-muted-foreground">
+                                                                    {(m.contextWindow / 1000).toFixed(0)}k
+                                                                </span>
+                                                            )}
                                                         </button>
                                                     );
                                                 })}
                                             </div>
                                         </div>
                                     )}
-                                    {/* 已选模型 chips */}
+                                    {/* 已选模型 chips（v2：每个 chip 可展开元数据编辑器） */}
+                                    <div className="space-y-1.5">
                                     <div className="flex flex-wrap items-center gap-1.5 min-h-[2rem]">
                                         {modelsList.length === 0 && (
                                             <span className="text-xs text-muted-foreground/60">
@@ -746,6 +812,20 @@ export default function ModelProvidersPage() {
                                                 )}
                                             >
                                                 {m}
+                                                {/* 元数据编辑：展开/收起 contextWindow + 定价 */}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setMetaExpanded(metaExpanded === m ? null : m)}
+                                                    className={cn(
+                                                        'transition-colors',
+                                                        form.modelMeta[m]?.contextWindow || form.modelMeta[m]?.inputPerM
+                                                            ? 'text-primary/70 hover:text-primary'
+                                                            : 'text-muted-foreground/40 hover:text-primary',
+                                                    )}
+                                                    title={t('modelProviders.metaEdit')}
+                                                >
+                                                    <Settings2 className="h-3 w-3"/>
+                                                </button>
                                                 {/* 星标 = 设为默认模型（单选语义，写入 defaultModel 字段） */}
                                                 <button
                                                     type="button"
@@ -774,6 +854,18 @@ export default function ModelProvidersPage() {
                                             </span>
                                         ))}
                                     </div>
+                                    {/* 展开的 chip：元数据编辑器（contextWindow / 定价） */}
+                                    {metaExpanded && form.modelMeta[metaExpanded] && (
+                                        <ModelMetaEditor
+                                            draft={form.modelMeta[metaExpanded]}
+                                            hasSeed={!!(modelCandidates.find((c) => c.id === metaExpanded)?.contextWindow)}
+                                            onChange={(next) => setField('modelMeta', {
+                                                ...form.modelMeta,
+                                                [metaExpanded]: next,
+                                            })}
+                                        />
+                                    )}
+                                    </div>
                                     {/* 手动添加 */}
                                     <Input
                                         value={modelInput}
@@ -781,7 +873,7 @@ export default function ModelProvidersPage() {
                                         onKeyDown={(e) => {
                                             if (e.key === 'Enter') {
                                                 e.preventDefault();
-                                                addModel(modelInput);
+                                                addModel({id: modelInput.trim()});
                                                 setModelInput('');
                                             }
                                         }}

@@ -405,7 +405,9 @@ export function DataSection() {
                         baseUrl: typeof provider.baseUrl === 'string' ? provider.baseUrl : undefined,
                         env: isStringRecord(provider.env) ? provider.env : undefined,
                         models: Array.isArray(provider.models)
-                            ? provider.models.filter((m): m is string => typeof m === 'string')
+                            ? (provider.models as unknown[]).filter(
+                                (m): m is string | Record<string, unknown> =>
+                                    typeof m === 'string' || (!!m && typeof m === 'object'))
                             : undefined,
                         defaultModel: typeof provider.defaultModel === 'string' ? provider.defaultModel : undefined,
                         source: typeof provider.source === 'string'

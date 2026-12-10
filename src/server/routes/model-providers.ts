@@ -16,7 +16,14 @@
 import {Router} from 'express';
 import {ModelProviderStore} from '../services/model-provider-store.js';
 import {piProviderIdOf, resolvePiEndpoint} from '../services/cli-providers/pi-provider-endpoints.js';
-import type {ModelProviderInput} from '../services/model-provider-types.js';
+import {
+    MODEL_METADATA_SEEDS,
+    PROVIDER_PRESETS,
+    findModelSeed,
+} from '../services/provider-presets.js';
+import type {ModelEntry} from '../../shared/model-provider-contract.js';
+import {inferProtocol} from '../services/model-provider-types.js';
+import type {ModelProviderInput, ModelProviderRecord} from '../services/model-provider-types.js';
 import {getErrorMessage} from '../utils/error-utils.js';
 
 /** 允许的 kind 值 */
@@ -46,9 +53,21 @@ function normalizeRecordInput(body: Record<string, unknown>): {record: ModelProv
         ? body.label.trim()
         : id;
 
+    // protocol：显式传入时校验，缺省按 kind 推断（旧客户端兼容）
+    const VALID_PROTOCOLS = ['anthropic', 'openai-compat', 'pi-native'] as const;
+    let protocol: ModelProviderRecord['protocol'];
+    if (body.protocol === undefined || body.protocol === null) {
+        protocol = inferProtocol(kind as ModelProviderInput['kind']);
+    } else if (typeof body.protocol === 'string' && (VALID_PROTOCOLS as readonly string[]).includes(body.protocol)) {
+        protocol = body.protocol as ModelProviderRecord['protocol'];
+    } else {
+        return {error: `protocol must be one of: ${VALID_PROTOCOLS.join(', ')}`};
+    }
+
     const record: ModelProviderInput = {
         id,
         kind: kind as ModelProviderInput['kind'],
+        ...(protocol ? {protocol} : {}),
         label,
         enabled: body.enabled !== false,
         apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
@@ -56,8 +75,9 @@ function normalizeRecordInput(body: Record<string, unknown>): {record: ModelProv
         env: body.env && typeof body.env === 'object' && !Array.isArray(body.env)
             ? (body.env as Record<string, string>)
             : undefined,
-        // 缺省字段保持 undefined（而非空数组/空对象），由 store.upsert 判断保留旧值，避免部分更新误清空
-        models: Array.isArray(body.models) ? body.models.filter((m): m is string => typeof m === 'string') : undefined,
+        // 缺省字段保持 undefined（而非空数组/空对象），由 store.upsert 判断保留旧值，避免部分更新误清空；
+        // models 元素允许 string | ModelEntry（写入前由 store 统一归一化清洗）
+        models: Array.isArray(body.models) ? body.models.filter((m): m is string | Record<string, unknown> => typeof m === 'string' || (!!m && typeof m === 'object')) as ModelProviderInput['models'] : undefined,
         defaultModel: typeof body.defaultModel === 'string' && body.defaultModel ? body.defaultModel : undefined,
         source: source as ModelProviderInput['source'],
         importedFrom: typeof body.importedFrom === 'string' ? body.importedFrom : undefined,
@@ -81,6 +101,15 @@ export function createModelProviderRoutes(store: ModelProviderStore): Router {
             res.json({providers: store.listSafe(), file: store.getFile()});
         } catch (err) {
             res.status(500).json({code: 'MODEL_PROVIDER_LIST_ERROR', message: getErrorMessage(err)});
+        }
+    });
+
+    // GET /presets - 供应商预设（表单「从预设新建」用；无任何密钥）
+    router.get('/presets', (_req, res) => {
+        try {
+            res.json({presets: PROVIDER_PRESETS, modelSeeds: MODEL_METADATA_SEEDS});
+        } catch (err) {
+            res.status(500).json({code: 'PRESET_LIST_ERROR', message: getErrorMessage(err)});
         }
     });
 
@@ -160,7 +189,13 @@ export function createModelProviderRoutes(store: ModelProviderStore): Router {
             const data = (await resp.json()) as {data?: Array<{id?: unknown}>, models?: Array<{id?: unknown}>};
             const list = Array.isArray(data.data) ? data.data : (Array.isArray(data.models) ? data.models : []);
             const models = list.map((m) => (typeof m?.id === 'string' ? m.id : '')).filter(Boolean);
-            res.json({models: [...new Set(models)].sort(), endpoint: `${base}${modelsPath}`});
+            // 合并元数据种子（contextWindow/pricing 参考值，前端渲染能力徽章与预估成本）
+            const unique = [...new Set(models)].sort();
+            const modelsWithMeta: ModelEntry[] = unique.map((id) => {
+                const seed = findModelSeed(id);
+                return seed ? {id, ...seed} : {id};
+            });
+            res.json({models: modelsWithMeta, endpoint: `${base}${modelsPath}`});
         } catch (err) {
             res.status(502).json({code: 'MODELS_FETCH_FAILED', message: `无法访问 ${base}${modelsPath}：${getErrorMessage(err)}`});
         }

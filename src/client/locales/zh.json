@@ -722,7 +722,18 @@
     "unsetDefault": "取消默认模型",
     "defaultBadge": "默认",
     "defaultModelHint": "点击模型星标可快捷设为默认",
-    "modelCount": "{{count}} 个模型"
+    "modelCount": "{{count}} 个模型",
+    "presetPicker": "从预设新建",
+    "presetEmpty": "预设加载失败或为空",
+    "protocolLabel": "API 协议",
+    "protocolAuto": "自动（按类型推断）",
+    "metaEdit": "编辑元数据",
+    "metaSeedHint": "已带入参考元数据（以官网为准，可修改）",
+    "metaContextWindow": "上下文窗口 (tokens)",
+    "metaInputPrice": "输入价 ($/M tokens)",
+    "metaOutputPrice": "输出价 ($/M tokens)",
+    "metaPriceUnit": "定价用于成本估算；留空则不参与计算",
+    "candidateMetaHint": "种子元数据：上下文 {{window}}"
   },
   "settings": {
     "title": "设置",
