@@ -1,0 +1,33 @@
+- generic [ref=f5e3]:
+  - complementary [ref=f5e4]:
+    - separator "拖动调整菜单宽度（双击恢复默认）" [ref=f5e5]
+    - generic [ref=f5e7]:
+      - img "logo" [ref=f5e8]
+      - generic [ref=f5e9]: AICO
+    - navigation [ref=f5e10]:
+      - link "需求管理" [ref=f5e11] [cursor=pointer]:
+        - /url: /
+      - link "Agent执行" [ref=f5e17] [cursor=pointer]:
+        - /url: /agent-execution
+      - link "流水线" [ref=f5e22] [cursor=pointer]:
+        - /url: /pipelines
+      - link "计划与执行" [ref=f5e28] [cursor=pointer]:
+        - /url: /pipeline-run
+      - link "测试" [ref=f5e34] [cursor=pointer]:
+        - /url: /tests
+      - link "文档解析" [ref=f5e38] [cursor=pointer]:
+        - /url: /mineru
+    - generic [ref=f5e45]:
+      - link "设置" [ref=f5e46] [cursor=pointer]:
+        - /url: /settings
+      - generic [ref=f5e51]: 未连接
+  - banner [ref=f5e55]:
+    - generic [ref=f5e56]:
+      - button "折叠侧边栏" [ref=f5e57] [cursor=pointer]
+      - heading "需求管理" [level=1] [ref=f5e62]
+    - generic [ref=f5e63]:
+      - button "claude" [ref=f5e64] [cursor=pointer]
+      - button "未配置" [ref=f5e69] [cursor=pointer]
+      - button "Switch to English" [ref=f5e74] [cursor=pointer]
+      - button "快捷设置" [ref=f5e79] [cursor=pointer]
+  - generic "拖动换位置 · 双击复位" [ref=f5e93]

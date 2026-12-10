@@ -253,7 +253,7 @@ export class CLIRunnerService {
     }
 
     /**
-     * 当前激活的**引擎** id（claude / codex / pi）。
+     * 当前激活的**引擎** id（claude / codex / pi / openai-compat）。
      *
      * 会话 id 只在产生它的引擎内有效（各家会话存储互相独立）；
      * 自定义模型供应商记录同样由引擎 Provider 执行，因此这里返回引擎 id 而非记录 id
@@ -261,6 +261,25 @@ export class CLIRunnerService {
      */
     getActiveEngineId(): string {
         return this.provider.id;
+    }
+
+    /**
+     * 当前激活供应商正在使用的模型名（尽力解析）：
+     * custom 记录 → 记录 defaultModel/首个模型；内置引擎 → cliProvider.models[engineId].model。
+     * 执行记录归属（成本聚合）用；解析失败返回 undefined。
+     */
+    getActiveModelId(): string | undefined {
+        try {
+            const recordId = this.modelRecordId ?? this.activeProviderId;
+            const rec = readCustomRecord(recordId);
+            if (rec && rec.kind === 'custom' && rec.enabled !== false) {
+                return rec.defaultModel ?? rec.models[0]?.id;
+            }
+            const engineId = this.getActiveEngineId();
+            return new ConfigService().load().cliProvider?.models?.[engineId]?.model;
+        } catch {
+            return undefined;
+        }
     }
 
     /**

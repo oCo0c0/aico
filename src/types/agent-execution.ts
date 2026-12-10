@@ -80,6 +80,13 @@ export interface AgentExecution extends AgentExecutionSummary {
      */
     sessionEngine?: string;
     /**
+     * 本次执行使用的模型供应商记录 id（内置引擎 id 或 kind=custom 记录 id）。
+     * 成本按供应商聚合的归属依据；早于 v2 的历史记录缺省（聚合时回落 sessionEngine）。
+     */
+    providerId?: string;
+    /** 本次执行使用的模型名（activeId 对应配置或记录的 defaultModel；成本估算补齐用） */
+    model?: string;
+    /**
      * 运行中排队的用户回复（尚未消费）。
      * 排队期间不写入 logs——消费时（自动续跑/立即处理/手动 start）
      * 由 coordinator 统一落日志，保证消息上屏时机=实际执行时机。

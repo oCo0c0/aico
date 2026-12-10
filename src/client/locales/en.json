@@ -713,7 +713,12 @@
     "metaInputPrice": "Input price ($/M tokens)",
     "metaOutputPrice": "Output price ($/M tokens)",
     "metaPriceUnit": "Pricing is used for cost estimation; empty fields are skipped",
-    "candidateMetaHint": "Seed metadata: context {{window}}"
+    "candidateMetaHint": "Seed metadata: context {{window}}",
+    "costTitle": "Cost Overview",
+    "costWindow": "last {{count}} executions",
+    "costNoPricing": "Configure model pricing to estimate cost",
+    "costRowNoPricing": "Models for this provider have no pricing configured; cost not included",
+    "costExecUnit": "runs"
   },
   "settings": {
     "title": "Settings",

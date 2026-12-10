@@ -741,7 +741,12 @@
     "metaInputPrice": "输入价 ($/M tokens)",
     "metaOutputPrice": "输出价 ($/M tokens)",
     "metaPriceUnit": "定价用于成本估算；留空则不参与计算",
-    "candidateMetaHint": "种子元数据：上下文 {{window}}"
+    "candidateMetaHint": "种子元数据：上下文 {{window}}",
+    "costTitle": "成本概览",
+    "costWindow": "最近 {{count}} 次执行",
+    "costNoPricing": "为模型配置定价后可估算成本",
+    "costRowNoPricing": "该供应商的模型未配置定价，成本未计入",
+    "costExecUnit": "次"
   },
   "settings": {
     "title": "设置",

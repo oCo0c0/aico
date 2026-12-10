@@ -755,6 +755,8 @@ export class AgentCoordinator {
             if (lastSessionId && latest.sessionId !== lastSessionId) {
                 latest.sessionId = lastSessionId;
                 latest.sessionEngine = this.config.cliRunner.getActiveEngineId();
+                latest.providerId = this.config.cliRunner.getActiveProviderId();
+                latest.model = this.config.cliRunner.getActiveModelId();
                 await this.store.updateFull(latest).catch(() => undefined);
             }
         }
@@ -1006,12 +1008,14 @@ export class AgentCoordinator {
             },
         );
 
-        // 保存会话指针 + 产生它的引擎（下次据此判断能否续接）
+        // 保存会话指针 + 产生它的引擎（下次据此判断能否续接）+ 供应商/模型归属（成本聚合）
         if (result.sessionId) {
             const exec = await this.store.get(executionId);
             if (exec) {
                 exec.sessionId = result.sessionId;
                 exec.sessionEngine = this.config.cliRunner.getActiveEngineId();
+                exec.providerId = this.config.cliRunner.getActiveProviderId();
+                exec.model = this.config.cliRunner.getActiveModelId();
                 await this.store.updateFull(exec);
             }
         }

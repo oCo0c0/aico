@@ -1,0 +1,246 @@
+- generic [ref=f8e3]:
+  - complementary [ref=f8e4]:
+    - separator "拖动调整菜单宽度（双击恢复默认）" [ref=f8e5]
+    - generic [ref=f8e7]:
+      - img "logo" [ref=f8e8]
+      - generic [ref=f8e9]: AICO
+    - navigation [ref=f8e10]:
+      - link "需求管理" [ref=f8e11] [cursor=pointer]:
+        - /url: /
+      - link "Agent执行" [ref=f8e16] [cursor=pointer]:
+        - /url: /agent-execution
+      - link "流水线" [ref=f8e21] [cursor=pointer]:
+        - /url: /pipelines
+      - link "计划与执行" [ref=f8e27] [cursor=pointer]:
+        - /url: /pipeline-run
+      - link "测试" [ref=f8e33] [cursor=pointer]:
+        - /url: /tests
+      - link "文档解析" [ref=f8e37] [cursor=pointer]:
+        - /url: /mineru
+    - generic [ref=f8e44]:
+      - link "设置" [ref=f8e45] [cursor=pointer]:
+        - /url: /settings
+      - generic [ref=f8e50]: 已连接
+  - generic [ref=f8e53]:
+    - banner [ref=f8e54]:
+      - generic [ref=f8e55]:
+        - button "折叠侧边栏" [ref=f8e56] [cursor=pointer]
+        - heading "设置" [level=1] [ref=f8e61]
+      - generic [ref=f8e62]:
+        - button "Pi Coding Agent" [ref=f8e455] [cursor=pointer]
+        - button "glm-5.3" [ref=f8e98] [cursor=pointer]
+        - button "Switch to English" [ref=f8e73] [cursor=pointer]
+        - button "快捷设置" [ref=f8e78] [cursor=pointer]
+    - generic [ref=f8e99]:
+      - navigation [ref=f8e100]:
+        - paragraph [ref=f8e101]: 设置
+        - generic [ref=f8e102]:
+          - generic [ref=f8e103]:
+            - paragraph [ref=f8e104]: 环境
+            - link "环境体检" [ref=f8e106] [cursor=pointer]:
+              - /url: /settings/environment
+          - generic [ref=f8e113]:
+            - paragraph [ref=f8e114]: 模型与扩展
+            - generic [ref=f8e115]:
+              - link "模型供应商" [ref=f8e116] [cursor=pointer]:
+                - /url: /settings/model-providers
+              - link "MCP" [ref=f8e123] [cursor=pointer]:
+                - /url: /settings/mcp
+              - link "Skills" [ref=f8e129] [cursor=pointer]:
+                - /url: /settings/skills
+          - generic [ref=f8e135]:
+            - paragraph [ref=f8e136]: 数据
+            - link "数据" [ref=f8e138] [cursor=pointer]:
+              - /url: /settings/data
+      - generic [ref=f8e147]:
+        - generic [ref=f8e148]:
+          - generic [ref=f8e153]:
+            - heading "模型供应商" [level=2] [ref=f8e154]
+            - paragraph [ref=f8e155]: 管理本项目自有的模型供应商配置，支持从 Claude / Codex / Pi CLI 自动导入
+          - generic [ref=f8e156]:
+            - button "刷新" [ref=f8e456] [cursor=pointer]
+            - button "新增供应商" [ref=f8e157] [cursor=pointer]
+        - generic [ref=f8e159]:
+          - generic [ref=f8e163]: Pi 已配置供应商
+          - generic [ref=f8e164]: 由 pi 检出的已配置供应商；凭证取自本应用隔离目录 ~/.aico/pi-agent，与已安装的 pi CLI 互不影响
+          - generic [ref=f8e165]:
+            - generic "~/.pi/agent/auth.json 或环境变量已配置" [ref=f8e462]: deepseek
+            - generic "~/.pi/agent/auth.json 或环境变量已配置" [ref=f8e464]: zai-coding-cn
+        - generic [ref=f8e167]:
+          - generic [ref=f8e168]:
+            - generic [ref=f8e169]:
+              - generic [ref=f8e170]: 已配置供应商4
+              - generic "C:\\Users\\admin\\.aico\\models.json" [ref=f8e171]: 已保存到本地配置
+            - generic [ref=f8e172]:
+              - generic [ref=f8e177] [cursor=pointer]:
+                - generic [ref=f8e178]:
+                  - generic [ref=f8e179]: C
+                  - generic [ref=f8e180]:
+                    - generic [ref=f8e181]:
+                      - generic [ref=f8e182]: Claude Code
+                      - generic "启用" [ref=f8e183]
+                    - generic [ref=f8e184]:
+                      - generic [ref=f8e185]: anthropic
+                      - generic [ref=f8e186]: 4 个模型
+                - generic [ref=f8e189]: 2cc5…VAGM
+                - paragraph [ref=f8e194]: https://open.bigmodel.cn/api/anthropic
+                - generic [ref=f8e195]:
+                  - button "测试连接" [ref=f8e196]
+                  - button "删除" [ref=f8e203]
+                  - generic [ref=f8e207]: 手动添加
+              - generic [ref=f8e210] [cursor=pointer]:
+                - generic [ref=f8e211]:
+                  - generic [ref=f8e212]: D
+                  - generic [ref=f8e213]:
+                    - generic [ref=f8e214]:
+                      - generic [ref=f8e215]: deepseek
+                      - generic "启用" [ref=f8e216]
+                    - generic [ref=f8e217]:
+                      - generic [ref=f8e218]: pi-native
+                      - generic [ref=f8e219]: 2 个模型
+                - generic [ref=f8e222]: sk-6…98e7
+                - generic [ref=f8e227]:
+                  - button "测试连接" [ref=f8e228]
+                  - button "删除" [ref=f8e235]
+                  - generic [ref=f8e239]: 手动添加
+              - generic [ref=f8e242] [cursor=pointer]:
+                - generic [ref=f8e243]:
+                  - generic [ref=f8e244]: O
+                  - generic [ref=f8e245]:
+                    - generic [ref=f8e246]:
+                      - generic [ref=f8e247]: OpenAI Codex
+                      - generic "启用" [ref=f8e248]
+                    - generic [ref=f8e249]:
+                      - generic [ref=f8e250]: codex
+                      - generic [ref=f8e251]: 1 个模型
+                - generic [ref=f8e254]: 4844…y06P
+                - paragraph [ref=f8e259]: https://open.bigmodel.cn/api/coding/paas/v4
+                - generic [ref=f8e260]:
+                  - button "测试连接" [ref=f8e261]
+                  - button "删除" [ref=f8e268]
+                  - generic [ref=f8e272]: 外部导入
+              - generic [ref=f8e275] [cursor=pointer]:
+                - generic [ref=f8e276]:
+                  - generic [ref=f8e277]: Z
+                  - generic [ref=f8e278]:
+                    - generic [ref=f8e279]:
+                      - generic [ref=f8e280]: zai-coding-cn
+                      - generic "启用" [ref=f8e281]
+                    - generic [ref=f8e282]:
+                      - generic [ref=f8e283]: pi-native
+                      - generic [ref=f8e284]: 5 个模型
+                - generic [ref=f8e287]: df69…YSXm
+                - paragraph [ref=f8e292]: https://open.bigmodel.cn/api/coding/paas/v4
+                - generic [ref=f8e293]:
+                  - button "测试连接" [ref=f8e294]
+                  - button "删除" [ref=f8e301]
+                  - generic [ref=f8e305]: 手动添加
+          - generic [ref=f8e309]:
+            - heading "编辑 Claude Code" [level=3] [ref=f8e593]
+            - generic [ref=f8e594]:
+              - generic [ref=f8e595]:
+                - generic [ref=f8e601]:
+                  - heading "基础信息" [level=4] [ref=f8e602]
+                  - paragraph [ref=f8e603]: 选择供应商类型并命名，id 用于内部标识
+                - generic [ref=f8e604]:
+                  - button "Claude" [ref=f8e605] [cursor=pointer]
+                  - button "Codex" [ref=f8e609] [cursor=pointer]
+                  - button "Pi" [ref=f8e612] [cursor=pointer]
+                  - button "Custom" [ref=f8e616] [cursor=pointer]
+                - generic [ref=f8e620]:
+                  - generic [ref=f8e621]:
+                    - generic [ref=f8e622]: 标识 ID
+                    - textbox "my-provider" [disabled] [ref=f8e623]: claude
+                  - generic [ref=f8e624]:
+                    - generic [ref=f8e625]: 显示名称
+                    - textbox "例如：我的 Claude 代理" [ref=f8e626]: Claude Code
+                - generic [ref=f8e627]:
+                  - generic [ref=f8e628]: API 协议
+                  - generic [ref=f8e629]:
+                    - button "自动 按类型推断" [ref=f8e630] [cursor=pointer]:
+                      - generic [ref=f8e631]: 自动
+                      - generic [ref=f8e632]: 按类型推断
+                    - button "anthropic Claude 引擎直连" [ref=f8e633] [cursor=pointer]:
+                      - generic [ref=f8e634]: anthropic
+                      - generic [ref=f8e635]: Claude 引擎直连
+                    - button "openai-compat 经 pi 引擎执行" [ref=f8e636] [cursor=pointer]:
+                      - generic [ref=f8e637]: openai-compat
+                      - generic [ref=f8e638]: 经 pi 引擎执行
+                    - button "pi-native pi 凭据注入" [ref=f8e639] [cursor=pointer]:
+                      - generic [ref=f8e640]: pi-native
+                      - generic [ref=f8e641]: pi 凭据注入
+              - generic [ref=f8e642]:
+                - generic [ref=f8e643]:
+                  - generic [ref=f8e648]:
+                    - heading "连接" [level=4] [ref=f8e649]
+                    - paragraph [ref=f8e650]: API Key 加密存储于本地；Base URL 留空使用官方端点
+                  - button "测试连接" [ref=f8e652] [cursor=pointer]
+                - generic [ref=f8e659]:
+                  - generic [ref=f8e660]:
+                    - generic [ref=f8e661]: API Key
+                    - textbox "留空表示不修改现有 API Key" [ref=f8e662]
+                  - generic [ref=f8e663]:
+                    - generic [ref=f8e664]:
+                      - text: Base URL
+                      - generic [ref=f8e665]: (可选)
+                    - textbox "https://api.deepseek.com" [ref=f8e666]: https://open.bigmodel.cn/api/anthropic
+              - generic [ref=f8e667]:
+                - generic [ref=f8e668]:
+                  - generic [ref=f8e673]:
+                    - heading "模型" [level=4] [ref=f8e674]
+                    - paragraph [ref=f8e675]: 点击「获取模型」从端点拉取可用清单，或直接输入模型 ID 后回车
+                  - button "获取模型" [ref=f8e677] [cursor=pointer]
+                - generic [ref=f8e681]:
+                  - generic [ref=f8e682]:
+                    - generic [ref=f8e683]:
+                      - text: glm-5.3-flashx
+                      - button "编辑元数据" [active] [ref=f8e684] [cursor=pointer]
+                      - button "设为默认模型" [ref=f8e688] [cursor=pointer]
+                      - button "移除该模型" [ref=f8e691] [cursor=pointer]
+                    - generic [ref=f8e695]:
+                      - text: glm-5.3-flash
+                      - button "编辑元数据" [ref=f8e696] [cursor=pointer]
+                      - button "取消默认模型" [ref=f8e700] [cursor=pointer]
+                      - button "移除该模型" [ref=f8e703] [cursor=pointer]
+                    - generic [ref=f8e707]:
+                      - text: glm-5.3
+                      - button "编辑元数据" [ref=f8e708] [cursor=pointer]
+                      - button "设为默认模型" [ref=f8e712] [cursor=pointer]
+                      - button "移除该模型" [ref=f8e715] [cursor=pointer]
+                    - generic [ref=f8e719]:
+                      - text: glm-5.3-flashx-legal
+                      - button "编辑元数据" [ref=f8e720] [cursor=pointer]
+                      - button "设为默认模型" [ref=f8e724] [cursor=pointer]
+                      - button "移除该模型" [ref=f8e727] [cursor=pointer]
+                  - generic [ref=f8e752]:
+                    - generic [ref=f8e753]:
+                      - generic [ref=f8e754]:
+                        - text: 上下文窗口 (tokens)
+                        - textbox "上下文窗口 (tokens)" [ref=f8e755]:
+                          - /placeholder: "200000"
+                      - generic [ref=f8e756]:
+                        - text: 输入价 ($/M tokens)
+                        - textbox "输入价 ($/M tokens)" [ref=f8e757]:
+                          - /placeholder: "3"
+                      - generic [ref=f8e758]:
+                        - text: 输出价 ($/M tokens)
+                        - textbox "输出价 ($/M tokens)" [ref=f8e759]:
+                          - /placeholder: "15"
+                    - paragraph [ref=f8e760]: 定价用于成本估算；留空则不参与计算
+                - textbox "输入模型 ID（如 deepseek-chat）后回车添加" [ref=f8e731]
+                - generic [ref=f8e732]:
+                  - generic [ref=f8e733]: 默认模型点击模型星标可快捷设为默认
+                  - combobox [ref=f8e734]:
+                    - option "（不指定）"
+                    - option "glm-5.3-flashx"
+                    - option "glm-5.3-flash" [selected]
+                    - option "glm-5.3"
+                    - option "glm-5.3-flashx-legal"
+              - group [ref=f8e735]:
+                - generic "高级（环境变量）" [ref=f8e736] [cursor=pointer]
+              - generic [ref=f8e739]:
+                - checkbox "启用" [checked] [ref=f8e740]
+                - generic [ref=f8e741]: 启用
+                - generic [ref=f8e742]:
+                  - button "保存" [ref=f8e743] [cursor=pointer]
+                  - button "取消" [ref=f8e748] [cursor=pointer]

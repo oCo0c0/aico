@@ -1,0 +1,295 @@
+- generic [ref=f7e3]:
+  - complementary [ref=f7e19]:
+    - img "logo" [ref=f7e814]
+    - navigation [ref=f7e22]:
+      - link "需求管理" [ref=f7e23] [cursor=pointer]:
+        - /url: /
+      - link "Agent执行" [ref=f7e27] [cursor=pointer]:
+        - /url: /agent-execution
+      - link "流水线" [ref=f7e31] [cursor=pointer]:
+        - /url: /pipelines
+      - link "计划与执行" [ref=f7e36] [cursor=pointer]:
+        - /url: /pipeline-run
+      - link "测试" [ref=f7e41] [cursor=pointer]:
+        - /url: /tests
+      - link "文档解析" [ref=f7e44] [cursor=pointer]:
+        - /url: /mineru
+    - link "设置" [ref=f7e51] [cursor=pointer]:
+      - /url: /settings
+  - generic [ref=f7e57]:
+    - banner [ref=f7e58]:
+      - generic [ref=f7e59]:
+        - button "展开侧边栏" [ref=f7e60] [cursor=pointer]
+        - heading "需求管理" [level=1] [ref=f7e336]
+      - generic [ref=f7e65]:
+        - button "Pi Coding Agent" [ref=f7e323] [cursor=pointer]
+        - button "glm-5.3" [ref=f7e105] [cursor=pointer]
+        - button "Switch to English" [ref=f7e76] [cursor=pointer]
+        - button "快捷设置" [ref=f7e81] [cursor=pointer]
+    - generic [ref=f7e338]:
+      - generic [ref=f7e339]:
+        - generic [ref=f7e340]:
+          - generic [ref=f7e341]:
+            - heading "需求管理" [level=1] [ref=f7e342]
+            - paragraph [ref=f7e343]: 从 ONES 等平台获取需求并保存，用于流水线执行
+          - generic [ref=f7e344]:
+            - button "手动创建" [ref=f7e345] [cursor=pointer]
+            - button "搜索 MCP" [ref=f7e347] [cursor=pointer]
+        - generic [ref=f7e351]:
+          - combobox "需求源（全部）" [ref=f7e352]:
+            - option "需求源（全部）" [selected]
+            - option "memory"
+            - option "Playwright"
+            - option "context7"
+            - option "ones-api"
+          - 'textbox "输入需求ID、编号（如 #125975）或 ONES 链接后回车..." [ref=f7e356]'
+          - button "获取并保存" [disabled]
+        - generic [ref=f7e357] [cursor=pointer]:
+          - checkbox "解析文档附件（PDF/DOCX/PPTX/XLSX）" [ref=f7e358]
+          - text: 解析文档附件（PDF/DOCX/PPTX/XLSX）
+        - button "Agent 拉取过程" [ref=f7e360] [cursor=pointer]
+      - generic [ref=f7e366]:
+        - generic [ref=f7e367]:
+          - paragraph [ref=f7e369]: 已保存需求 (30)
+          - generic [ref=f7e370]:
+            - generic [ref=f7e371] [cursor=pointer]:
+              - generic [ref=f7e372]:
+                - paragraph [ref=f7e373]: CWXT-151315 【FTS】付款安全性验证
+                - generic [ref=f7e374]:
+                  - generic [ref=f7e375]: 开发已分派 (in_progress)
+                  - generic [ref=f7e376]: 中
+                - generic [ref=f7e377]: 2026/11/26
+              - button [ref=f7e381]
+            - generic [ref=f7e385] [cursor=pointer]:
+              - generic [ref=f7e386]:
+                - paragraph [ref=f7e387]: CWXT-77842 【OSJ-FDP】【日本订单解析】mecari平台（煤炉）
+                - generic [ref=f7e388]:
+                  - generic [ref=f7e389]: 进行中
+                  - generic [ref=f7e390]: 中
+                - generic [ref=f7e391]: 2026/11/25
+              - button [ref=f7e395]
+            - generic [ref=f7e399] [cursor=pointer]:
+              - generic [ref=f7e400]:
+                - paragraph [ref=f7e401]: CWXT-151358 【自营业财】在库入库单自动收货-业财成本生成逻辑调整
+                - generic [ref=f7e402]:
+                  - generic [ref=f7e403]: 开发已分派（in_progress）
+                  - generic [ref=f7e404]: 中
+                - generic [ref=f7e405]: 2026/11/24
+              - button [ref=f7e409]
+            - generic [ref=f7e413] [cursor=pointer]:
+              - generic [ref=f7e414]:
+                - paragraph [ref=f7e415]: CWXT-151357 【10月月结优化】内部结算汇总调整
+                - generic [ref=f7e416]:
+                  - generic [ref=f7e417]: 开发中
+                  - generic [ref=f7e418]: 中
+                - generic [ref=f7e419]: 2026/11/18
+              - button [ref=f7e423]
+            - generic [ref=f7e427] [cursor=pointer]:
+              - generic [ref=f7e428]:
+                - paragraph [ref=f7e429]: CWXT-151282 应收核对-费用预提表FDP导入功能
+                - generic [ref=f7e430]:
+                  - generic [ref=f7e431]: 开发已分派
+                  - generic [ref=f7e432]: 中
+                - generic [ref=f7e433]: 2026/11/11
+              - button [ref=f7e437]
+            - generic [ref=f7e441] [cursor=pointer]:
+              - generic [ref=f7e442]:
+                - paragraph [ref=f7e443]: CWXT-87382 核销buyer的坏账金额实现自动传账
+                - generic [ref=f7e444]:
+                  - generic [ref=f7e445]: 开发已分派（in_progress）
+                  - generic [ref=f7e446]: 中
+                - generic [ref=f7e447]: 2026/10/16
+              - button [ref=f7e451]
+            - generic [ref=f7e455] [cursor=pointer]:
+              - generic [ref=f7e456]:
+                - paragraph [ref=f7e457]: CWXT-150948 【应收核对】HomeDepot、Wayfair、OverStock增加导入字段或导入文件
+                - generic [ref=f7e458]:
+                  - generic [ref=f7e459]: 开发已分派
+                  - generic [ref=f7e460]: 中
+                - generic [ref=f7e461]: 2026/10/8
+              - button [ref=f7e465]
+            - generic [ref=f7e469] [cursor=pointer]:
+              - generic [ref=f7e470]:
+                - paragraph [ref=f7e471]: CWXT-133073 资金中台技术方案-付款功能
+                - generic [ref=f7e472]: 中
+                - generic [ref=f7e474]: 2026/9/15
+              - button [ref=f7e478]
+            - generic [ref=f7e482] [cursor=pointer]:
+              - generic [ref=f7e483]:
+                - paragraph [ref=f7e484]: CWXT-133071 资金中台付款--付款指令推送&付款结果查询
+                - generic [ref=f7e485]:
+                  - generic [ref=f7e486]: 开发已分派
+                  - generic [ref=f7e487]: 中
+                - generic [ref=f7e488]: 2026/9/10
+              - button [ref=f7e492]
+            - generic [ref=f7e496] [cursor=pointer]:
+              - generic [ref=f7e497]:
+                - paragraph [ref=f7e498]: CWXT-129290 【OSJ业财-FDP】OSJ107，wayfair/亚马逊平台新增仓库国别税率映射
+                - generic [ref=f7e499]:
+                  - generic [ref=f7e500]: 开发已分派（in_progress）
+                  - generic [ref=f7e501]: 中
+                - generic [ref=f7e502]: 2026/9/9
+              - button [ref=f7e506]
+            - generic [ref=f7e510] [cursor=pointer]:
+              - generic [ref=f7e511]:
+                - paragraph [ref=f7e512]: CWXT-150869 【欧洲订单解析】Castorama平台
+                - generic [ref=f7e513]:
+                  - generic [ref=f7e514]: 草稿
+                  - generic [ref=f7e515]: 中
+                - generic [ref=f7e516]: 2026/9/8
+              - button [ref=f7e520]
+            - generic [ref=f7e524] [cursor=pointer]:
+              - generic [ref=f7e525]:
+                - paragraph [ref=f7e526]: "#133074 CWXT-133074 资金中台付款--付款配置"
+                - generic [ref=f7e527]:
+                  - generic [ref=f7e528]: 开发中
+                  - generic [ref=f7e529]: 中
+                - generic [ref=f7e530]: 2026/8/27
+              - button [ref=f7e534]
+            - generic [ref=f7e538] [cursor=pointer]:
+              - generic [ref=f7e539]:
+                - paragraph [ref=f7e540]: "#97913 【自营记账】Qoo10平台第三方销售收入解析逻辑优化"
+                - generic [ref=f7e541]:
+                  - generic [ref=f7e542]: 开发已分派
+                  - generic [ref=f7e543]: 中
+                - generic [ref=f7e544]: 2026/8/21
+              - button [ref=f7e548]
+            - generic [ref=f7e552] [cursor=pointer]:
+              - generic [ref=f7e553]:
+                - paragraph [ref=f7e554]: "#149704 【DRP-OSJ】Amazon-MSF订单解析"
+                - generic [ref=f7e555]:
+                  - generic [ref=f7e556]: 提交测试
+                  - generic [ref=f7e557]: 中
+                - generic [ref=f7e558]: 2026/8/18
+              - button [ref=f7e562]
+            - generic [ref=f7e566] [cursor=pointer]:
+              - generic [ref=f7e567]:
+                - paragraph [ref=f7e568]: "#129288 【OSJ业财-FDP-EBS】欧盟站点交易背景下货值采购记账逻辑"
+                - generic [ref=f7e569]:
+                  - generic [ref=f7e570]: 开发已分派
+                  - generic [ref=f7e571]: 中
+                - generic [ref=f7e572]: 2026/8/14
+              - button [ref=f7e576]
+            - generic [ref=f7e580] [cursor=pointer]:
+              - generic [ref=f7e581]:
+                - paragraph [ref=f7e582]: CWXT-150570 资金中台付款对接万里汇（zala部分）
+                - generic [ref=f7e583]:
+                  - generic [ref=f7e584]: 待处理
+                  - generic [ref=f7e585]: 中
+                - generic [ref=f7e586]: 2026/7/30
+              - button [ref=f7e590]
+            - generic [ref=f7e594] [cursor=pointer]:
+              - generic [ref=f7e595]:
+                - paragraph [ref=f7e596]: "#129686 进项税经过处置抵扣比例增加控70%，控30%"
+                - generic [ref=f7e597]:
+                  - generic [ref=f7e598]: 提交测试
+                  - generic [ref=f7e599]: 中
+                - generic [ref=f7e600]: 2026/7/29
+              - button [ref=f7e604]
+            - generic [ref=f7e608] [cursor=pointer]:
+              - generic [ref=f7e609]:
+                - paragraph [ref=f7e610]: "#125877 OSJ101业财逻辑调整"
+                - generic [ref=f7e611]:
+                  - generic [ref=f7e612]: 开发已分派
+                  - generic [ref=f7e613]: 中
+                - generic [ref=f7e614]: 2026/7/7
+              - button [ref=f7e618]
+            - generic [ref=f7e622] [cursor=pointer]:
+              - generic [ref=f7e623]:
+                - paragraph [ref=f7e624]: "#150323 【DRP-OSJ】XXXlutz平台新增API接口进行订单解析"
+                - generic [ref=f7e625]:
+                  - generic [ref=f7e626]: 开发已分派
+                  - generic [ref=f7e627]: 中
+                - generic [ref=f7e628]: 2026/7/3
+              - button [ref=f7e632]
+            - generic [ref=f7e636] [cursor=pointer]:
+              - generic [ref=f7e637]:
+                - paragraph [ref=f7e638]: "#150346 【FDP】固定资产项目"
+                - generic [ref=f7e639]:
+                  - generic [ref=f7e640]: 开发已分派
+                  - generic [ref=f7e641]: 中
+                - generic [ref=f7e642]: 2026/7/3
+              - button [ref=f7e646]
+            - generic [ref=f7e650] [cursor=pointer]:
+              - generic [ref=f7e651]:
+                - paragraph [ref=f7e652]: "#129230 在库 SKU信息接口新增产品code字段"
+                - generic [ref=f7e653]:
+                  - generic [ref=f7e654]: 开发已分派
+                  - generic [ref=f7e655]: 中
+                - generic [ref=f7e656]: 2026/7/2
+              - button [ref=f7e660]
+            - generic [ref=f7e664] [cursor=pointer]:
+              - generic [ref=f7e665]:
+                - paragraph [ref=f7e666]: "#98179 【B2B-资金中台】资金收款认领匹配（充值款认领）"
+                - generic [ref=f7e667]:
+                  - generic [ref=f7e668]: 开发已分派
+                  - generic [ref=f7e669]: 中
+                - generic [ref=f7e670]: 2026/6/26
+              - button [ref=f7e674]
+            - generic [ref=f7e678] [cursor=pointer]:
+              - generic [ref=f7e679]:
+                - paragraph [ref=f7e680]: "#148732 毛利宝财务管理采购单付款详情界面编辑按钮优化"
+                - generic [ref=f7e681]:
+                  - generic [ref=f7e682]: 开发待分派
+                  - generic [ref=f7e683]: 中
+                - generic [ref=f7e684]: 2026/6/22
+              - button [ref=f7e688]
+            - generic [ref=f7e692] [cursor=pointer]:
+              - generic [ref=f7e693]:
+                - paragraph [ref=f7e694]: CWXT-130341 【应收一期】【FDP】transaction基表新增费用解析逻辑
+                - generic [ref=f7e695]:
+                  - generic [ref=f7e696]: 草稿
+                  - generic [ref=f7e697]: 中
+                - generic [ref=f7e698]: 2026/6/12
+              - button [ref=f7e702]
+            - generic [ref=f7e706] [cursor=pointer]:
+              - generic [ref=f7e707]:
+                - paragraph [ref=f7e708]: "#129669 【调研需求】【OSJ业财】国别取值逻辑变更对记账收入/成本底表影响调研"
+                - generic [ref=f7e709]:
+                  - generic [ref=f7e710]: 开发已分派
+                  - generic [ref=f7e711]: 中
+                - generic [ref=f7e712]: 2026/5/26
+              - button [ref=f7e716]
+            - generic [ref=f7e720] [cursor=pointer]:
+              - generic [ref=f7e721]:
+                - paragraph [ref=f7e722]: "#97316 资金中台收款认领-B2B 收款数据认领"
+                - generic [ref=f7e723]:
+                  - generic [ref=f7e724]: 开发已分派
+                  - generic [ref=f7e725]: 中
+                - generic [ref=f7e726]: 2026/5/25
+              - button [ref=f7e730]
+            - generic [ref=f7e734] [cursor=pointer]:
+              - generic [ref=f7e735]:
+                - paragraph [ref=f7e736]: "#126676 【OSJ-FDP】【OSJ业财】1301转卖2501加拿大业务，1301的采购调整发票（OSJ103）渠道调整"
+                - generic [ref=f7e737]:
+                  - generic [ref=f7e738]: 开发已分派
+                  - generic [ref=f7e739]: 中
+                - generic [ref=f7e740]: 2026/5/19
+              - button [ref=f7e744]
+            - generic [ref=f7e748] [cursor=pointer]:
+              - generic [ref=f7e749]:
+                - paragraph [ref=f7e750]: "#91086 API对接见知系统，拉取收款流水并识别认领流水"
+                - generic [ref=f7e751]:
+                  - generic [ref=f7e752]: 开发已分派
+                  - generic [ref=f7e753]: 中
+                - generic [ref=f7e754]: 2026/5/19
+              - button [ref=f7e758]
+            - generic [ref=f7e762] [cursor=pointer]:
+              - generic [ref=f7e763]:
+                - paragraph [ref=f7e764]: "#97139 资金中台基础建设-对接单点"
+                - generic [ref=f7e765]:
+                  - generic [ref=f7e766]: 开发已分派
+                  - generic [ref=f7e767]: 中
+                - generic [ref=f7e768]: 2026/5/19
+              - button [ref=f7e772]
+            - generic [ref=f7e776] [cursor=pointer]:
+              - generic [ref=f7e777]:
+                - paragraph [ref=f7e778]: "#125918 【DRP-OSJ-FDP】【OSJ业财】OSJ107欧洲Temu获取C端销售价逻辑调整"
+                - generic [ref=f7e779]:
+                  - generic [ref=f7e780]: 提交上线审批
+                  - generic [ref=f7e781]: 中
+                - generic [ref=f7e782]: 2026/5/18
+              - button [ref=f7e786]
+        - generic [ref=f7e791]:
+          - paragraph [ref=f7e795]: 选择一个需求查看详情
+          - paragraph [ref=f7e796]: 选中的需求可用于流水线执行

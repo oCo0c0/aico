@@ -47,6 +47,8 @@ import {
     SlidersHorizontal,
     ArrowLeft,
     PenLine,
+    Coins,
+    ChevronDown,
 } from 'lucide-react';
 import type {
     SafeModelProviderRecord,
@@ -58,6 +60,7 @@ import type {
     ModelsFetchResponse,
     UpsertResponse,
 } from '../types/model-provider-types';
+import type {CostAggregation} from '../../types/cost-analytics';
 import {SectionHeader} from './settings/SectionHeader';
 import {PresetGallery} from './settings/model-providers/PresetGallery';
 import {
@@ -184,6 +187,10 @@ export default function ModelProvidersPage() {
     const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
     const [testingId, setTestingId] = useState<string | null>(null); // 列表项测试中的供应商 id
 
+    // 成本概览（agent-executions tokenUsage 按供应商聚合；拉取失败静默隐藏卡片）
+    const [costData, setCostData] = useState<CostAggregation | null>(null);
+    const [costExpanded, setCostExpanded] = useState(false);
+
     /** 拉取供应商列表 */
     const fetchProviders = useCallback(async () => {
         setLoading(true);
@@ -203,9 +210,12 @@ export default function ModelProvidersPage() {
         }
     }, [refreshProviderCatalog, fetchAvailableModels]);
 
-    // 首次加载：拉取供应商列表（不再检测/导入外部 CLI 配置）
+    // 首次加载：拉取供应商列表 + 成本概览（不再检测/导入外部 CLI 配置）
     useEffect(() => {
         fetchProviders();
+        apiGet<CostAggregation>('/analytics/cost?limit=200')
+            .then((d) => setCostData(d))
+            .catch(() => setCostData(null));
     }, [fetchProviders]);
 
     /** 进入新增模式（预设画廊为第一屏） */
@@ -513,6 +523,75 @@ export default function ModelProvidersPage() {
                     )}
                 </div>
             </div>
+
+            {/* 成本概览卡（有用量数据时显示；按供应商分列） */}
+            {costData && costData.totals.executions > 0 && (
+                <div className="mt-3 rounded-xl border border-border/40 glass-card p-4">
+                    <div
+                        className="flex cursor-pointer items-center gap-3 select-none"
+                        onClick={() => setCostExpanded((v) => !v)}
+                    >
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                            <Coins className="h-4 w-4"/>
+                        </span>
+                        <div className="min-w-0 flex-1">
+                            <div className="flex items-baseline gap-2">
+                                <span className="text-sm font-semibold">{t('modelProviders.costTitle')}</span>
+                                <span className="text-[11px] text-muted-foreground">
+                                    {t('modelProviders.costWindow', {count: costData.window.aggregated})}
+                                </span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-muted-foreground/80">
+                                {(costData.totals.inputTokens / 1000).toFixed(0)}k in · {(costData.totals.outputTokens / 1000).toFixed(0)}k out
+                                {costData.totals.cacheReadTokens > 0 && ` · ${(costData.totals.cacheReadTokens / 1000).toFixed(0)}k cache`}
+                            </p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                            {costData.totals.costUsd !== undefined ? (
+                                <span className="text-lg font-bold tabular-nums tracking-tight text-foreground">
+                                    ${costData.totals.costUsd.toFixed(2)}
+                                </span>
+                            ) : (
+                                <span className="text-xs text-muted-foreground">{t('modelProviders.costNoPricing')}</span>
+                            )}
+                            <ChevronDown className={cn('ml-1 inline h-4 w-4 text-muted-foreground/50 transition-transform', costExpanded && 'rotate-180')}/>
+                        </div>
+                    </div>
+                    {/* 展开区：按供应商分列条形 */}
+                    {costExpanded && (
+                        <div className="mt-3.5 space-y-2 border-t border-border/40 pt-3">
+                            {costData.byProvider.map((row) => {
+                                const pct = costData.totals.costUsd && row.costUsd !== undefined
+                                    ? Math.max(2, Math.round((row.costUsd / costData.totals.costUsd) * 100))
+                                    : null;
+                                return (
+                                    <div key={row.providerId} className="space-y-1">
+                                        <div className="flex items-center gap-2 text-xs">
+                                            <span className="min-w-0 flex-1 truncate font-medium">{row.label}</span>
+                                            <span className="tabular-nums text-muted-foreground">
+                                                {row.executions} {t('modelProviders.costExecUnit')}
+                                            </span>
+                                            <span className="w-20 text-right tabular-nums">
+                                                {row.costUsd !== undefined ? `$${row.costUsd.toFixed(4)}` : '—'}
+                                            </span>
+                                        </div>
+                                        {/* 占比条（有成本数据时） */}
+                                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/50">
+                                            <div
+                                                className={cn('h-full rounded-full', row.hasPricing ? 'bg-primary/70' : 'bg-muted-foreground/30')}
+                                                style={{width: pct !== null ? `${pct}%` : '100%'}}
+                                            />
+                                        </div>
+                                        {!row.hasPricing && (
+                                            <p className="text-[10px] text-muted-foreground/60">{t('modelProviders.costRowNoPricing')}</p>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            )}
 
             {/* 主体：列表 + 右侧内容 */}
             <div className="flex-1 flex gap-4 min-h-0 mt-4">
