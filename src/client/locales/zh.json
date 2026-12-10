@@ -746,7 +746,8 @@
     "costWindow": "最近 {{count}} 次执行",
     "costNoPricing": "为模型配置定价后可估算成本",
     "costRowNoPricing": "该供应商的模型未配置定价，成本未计入",
-    "costExecUnit": "次"
+    "costExecUnit": "次",
+    "costEmpty": "暂无用量数据——跑一次 Agent 执行后，这里会按供应商显示 token 用量与成本"
   },
   "settings": {
     "title": "设置",

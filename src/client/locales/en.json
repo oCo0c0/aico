@@ -718,7 +718,8 @@
     "costWindow": "last {{count}} executions",
     "costNoPricing": "Configure model pricing to estimate cost",
     "costRowNoPricing": "Models for this provider have no pricing configured; cost not included",
-    "costExecUnit": "runs"
+    "costExecUnit": "runs",
+    "costEmpty": "No usage data yet — run an agent task and cost per provider will appear here"
   },
   "settings": {
     "title": "Settings",

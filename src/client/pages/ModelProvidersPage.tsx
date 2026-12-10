@@ -524,9 +524,22 @@ export default function ModelProvidersPage() {
                 </div>
             </div>
 
-            {/* 成本概览卡（有用量数据时显示；按供应商分列） */}
-            {costData && costData.totals.executions > 0 && (
+            {/* 成本概览卡（API 可达即显示；空数据时展示说明，避免功能不可见） */}
+            {costData && (
                 <div className="mt-3 rounded-xl border border-border/40 glass-card p-4">
+                    {costData.totals.executions === 0 ? (
+                        /* 空状态：还没有带用量数据的执行 */
+                        <div className="flex items-center gap-3">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground/60">
+                                <Coins className="h-4 w-4"/>
+                            </span>
+                            <div className="min-w-0 flex-1">
+                                <p className="text-sm font-medium text-muted-foreground">{t('modelProviders.costTitle')}</p>
+                                <p className="mt-0.5 text-[11px] text-muted-foreground/70">{t('modelProviders.costEmpty')}</p>
+                            </div>
+                        </div>
+                    ) : (
+                    <>
                     <div
                         className="flex cursor-pointer items-center gap-3 select-none"
                         onClick={() => setCostExpanded((v) => !v)}
@@ -589,6 +602,8 @@ export default function ModelProvidersPage() {
                                 );
                             })}
                         </div>
+                    )}
+                    </>
                     )}
                 </div>
             )}
