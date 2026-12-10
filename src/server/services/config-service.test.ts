@@ -306,5 +306,29 @@ describe('ConfigService', () => {
             const errors = validateConfig({defaultPipelineId: 123});
             expect(errors.some(e => e.field === 'defaultPipelineId')).toBe(true);
         });
+
+        /**
+         * 测试：场景路由合法形态
+         * @description main/light 均为字符串时通过；单侧缺省合法。
+         */
+        it('accepts valid routing (both/one side)', () => {
+            expect(validateConfig({cliProvider: {routing: {main: 'claude', light: 'pi'}}}))
+                .toEqual([]);
+            expect(validateConfig({cliProvider: {routing: {light: 'pi'}}}))
+                .toEqual([]);
+        });
+
+        /**
+         * 测试：场景路由非法形态
+         * @description 非对象/非字符串/空串均报错。
+         */
+        it('rejects invalid routing', () => {
+            expect(validateConfig({cliProvider: {routing: 'claude'}}))
+                .toEqual([{field: 'cliProvider.routing', message: 'cliProvider.routing must be an object'}]);
+            const numErr = validateConfig({cliProvider: {routing: {light: 123 as unknown as string}}});
+            expect(numErr.some(e => e.field === 'cliProvider.routing.light')).toBe(true);
+            const emptyErr = validateConfig({cliProvider: {routing: {main: '  '}}});
+            expect(emptyErr.some(e => e.field === 'cliProvider.routing.main')).toBe(true);
+        });
     });
 });

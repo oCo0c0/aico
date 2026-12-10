@@ -288,6 +288,7 @@ export function createSystemRoutes(
                 activeProvider,
                 models,
                 permissionMode: config.cliProvider?.permissionMode ?? 'confirm',
+                routing: config.cliProvider?.routing ?? {},
             });
         } catch (err) {
             res.status(500).json({code: 'CONFIG_ERROR', message: getErrorMessage(err)});
@@ -295,7 +296,7 @@ export function createSystemRoutes(
     });
 
     // PUT /api/system/model-config - 更新模型配置
-    // body: { provider?, models?: Record<providerId, ProviderModelSettings>, permissionMode? }
+    // body: { provider?, models?: Record<providerId, ProviderModelSettings>, permissionMode?, routing? }
     // 兼容旧 body { provider?, claude?, codex?, pi? }（自动迁移进 models）
     router.put('/model-config', async (req, res) => {
         try {
@@ -306,6 +307,7 @@ export function createSystemRoutes(
                 codex?: ProviderModelSettings;
                 pi?: ProviderModelSettings & {provider?: string};
                 permissionMode?: string;
+                routing?: {main?: unknown; light?: unknown};
             };
 
             // 权限模式：只允许三档取值
@@ -356,11 +358,34 @@ export function createSystemRoutes(
             const configService = new ConfigService();
             const config = configService.load();
             const prevActive = config.cliProvider?.active;
+            const prevRouting = config.cliProvider?.routing;
+
+            // 场景路由：两档均为可选，值须是合法 provider（内置 id 或启用的 custom 记录）
+            let routing: {main?: string; light?: string} | undefined;
+            if (body.routing !== undefined) {
+                if (typeof body.routing !== 'object' || body.routing === null) {
+                    res.status(400).json({code: 'INVALID_MODEL_CONFIG', message: 'routing must be an object'});
+                    return;
+                }
+                const r = body.routing;
+                const main = typeof r.main === 'string' && r.main ? r.main : undefined;
+                const light = typeof r.light === 'string' && r.light ? r.light : undefined;
+                if (main && !isKnownProvider(main)) {
+                    res.status(400).json({code: 'INVALID_MODEL_CONFIG', message: `routing.main: unknown provider "${main}"`});
+                    return;
+                }
+                if (light && !isKnownProvider(light)) {
+                    res.status(400).json({code: 'INVALID_MODEL_CONFIG', message: `routing.light: unknown provider "${light}"`});
+                    return;
+                }
+                routing = {main, light};
+            }
 
             config.cliProvider = {
                 ...config.cliProvider,
                 ...(body.provider && isKnownProvider(body.provider) ? {active: body.provider} : {}),
                 ...(permissionMode !== undefined ? {permissionMode} : {}),
+                ...(routing !== undefined ? {routing} : {}),
                 models: {...config.cliProvider?.models, ...incoming},
             };
             configService.save(config);
@@ -368,6 +393,10 @@ export function createSystemRoutes(
             // 如果切换了 Provider，通知 CLI Runner（对比切换前的值）
             if (body.provider && body.provider !== prevActive) {
                 await cliRunnerService.switchProvider(body.provider);
+            }
+            // 场景路由变更：失效 Facade 的轻量 Provider 缓存，下次按新配置重建
+            if (routing && JSON.stringify(routing) !== JSON.stringify(prevRouting)) {
+                cliRunnerService.resetScenarioProviders();
             }
 
             res.json({success: true, config: config.cliProvider});
