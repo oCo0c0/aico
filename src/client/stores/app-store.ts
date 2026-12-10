@@ -464,6 +464,8 @@ interface AppState {
         modelConfig: Record<string, ProviderModelSettings>;
         /** 全局工具权限模式：confirm=询问确认；acceptEdits=自动接受文件编辑；bypassPermissions=完全放行 */
         permissionMode: 'confirm' | 'acceptEdits' | 'bypassPermissions';
+        /** 场景路由：main 缺省回落 active；light 缺省回落 main（轻量调用指向便宜 Provider） */
+        routing: {main?: string; light?: string};
     };
 
     // --- 项目空间 & 多任务 ---
@@ -607,6 +609,9 @@ interface AppState {
     setModelConfig: (provider: string, config: Partial<ProviderModelSettings>) => void;
     /** 从后端加载模型配置 */
     fetchModelConfig: () => Promise<void>;
+
+    /** 保存场景路由（main/light 两档，PUT /system/model-config 的 routing 字段） */
+    saveModelRouting: (routing: {main?: string; light?: string}) => Promise<void>;
     /** 保存模型配置到后端 */
     saveModelConfig: (provider: string, config: ProviderModelSettings) => Promise<void>;
     /** 设置全局权限模式（乐观更新，保存失败回滚） */
@@ -1090,7 +1095,9 @@ export const useAppStore = create<AppState>((set, get) => {
             // 各 Provider 的默认值由后端 Provider 自带（defaultModelSettings），fetchModelConfig 时填充
             modelConfig: {},
             // 权限模式默认询问确认，真实值由 fetchModelConfig 从后端同步
-            permissionMode: 'confirm',
+            permissionMode: 'confirm' as const,
+            // 场景路由默认空（main/light 均回落 active），真实值由 fetchModelConfig 从后端同步
+            routing: {},
         },
         projects: {list: [], active: null, loading: false},
         tasks: {list: [], activeTaskId: null, logsByTask: {}, scheduler: null},
@@ -1276,15 +1283,19 @@ export const useAppStore = create<AppState>((set, get) => {
                     activeProvider?: string;
                     models?: Record<string, ProviderModelSettings>;
                     permissionMode?: string;
+                    routing?: {main?: string; light?: string};
                 };
                 // 权限模式：仅接受后端三档合法值，缺省/非法时保持现值
                 const permissionMode = (['confirm', 'acceptEdits', 'bypassPermissions'] as const)
                     .find(m => m === data.permissionMode);
+                // 场景路由：后端缺省返回空对象，直接覆盖同步
+                const routing = data.routing ?? {};
                 set((state) => ({
                     cliProvider: {
                         ...state.cliProvider,
                         modelConfig: {...state.cliProvider.modelConfig, ...data.models},
                         ...(permissionMode ? {permissionMode} : {}),
+                        routing,
                     },
                 }));
             } catch (err) {
@@ -1315,6 +1326,25 @@ export const useAppStore = create<AppState>((set, get) => {
             } catch (err) {
                 console.error('Failed to save model config:', err);
                 throw err;
+            } finally {
+                set((state) => ({cliProvider: {...state.cliProvider, saving: false}}));
+            }
+        },
+
+        saveModelRouting: async (routing) => {
+            set((state) => ({cliProvider: {...state.cliProvider, saving: true}}));
+            try {
+                const response = await fetch('/api/system/model-config', {
+                    method: 'PUT',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({routing}),
+                });
+                if (!response.ok) throw new Error('Failed to save model routing');
+                set((state) => ({
+                    cliProvider: {...state.cliProvider, routing},
+                }));
+            } catch (err) {
+                console.error('Failed to save model routing:', err);
             } finally {
                 set((state) => ({cliProvider: {...state.cliProvider, saving: false}}));
             }

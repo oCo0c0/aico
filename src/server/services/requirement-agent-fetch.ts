@@ -326,6 +326,8 @@ export class RequirementAgentFetchService {
                     {prompt, cwd: FETCH_CWD, maxTurns: AGENT_FETCH_MAX_TURNS, mcpServers: mcpMap},
                     {
                         workspacePath: FETCH_CWD,
+                        // 轻量契约调用：走场景路由的轻量 Provider（routing.light，缺省同主力）
+                        scenario: 'light',
                         reasoningEffort: 'low',
                         // 无头拉取必须显式放行：默认 confirm 无确认 UI 时退化为
                         // acceptEdits，只自动接受文件编辑，MCP 工具调用会被引擎
@@ -489,6 +491,8 @@ export interface AgentFetchRunner {
         workspacePath: string;
         signal?: AbortSignal;
         reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+        /** 场景路由：light=走 routing.light 配置的 Provider */
+        scenario?: 'main' | 'light';
         /** 无头拉取放行 MCP 工具调用（acceptEdits 会以 permission not granted 拒绝） */
         permissionMode?: 'confirm' | 'acceptEdits' | 'bypassPermissions';
         onOutput?: (data: string, meta?: AgentFetchOutputMeta) => void;
