@@ -31,6 +31,7 @@ import {existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFil
 import {getErrorMessage} from '../../utils/error-utils.js';
 import {APP_DATA_DIR} from '../../utils/constants.js';
 import {ModelProviderStore} from '../model-provider-store.js';
+import {PI_PROVIDER_ENV_KEYS} from '../provider-presets.js';
 import {resolvePiPermissionMode} from '../permission-mapping.js';
 import {getMcpGateway} from '../../platform/mcp-gateway.js';
 import {
@@ -381,38 +382,6 @@ export function extractMcpServersWhitelist(
     }
     return undefined;
 }
-
-/**
- * 「模型供应商页」provider id → pi 认可的 API key 环境变量名
- * @description 仅映射帮助文档明示的变量；未列出的提供商走 pi 自身
- * 的 ~/.pi/agent/auth.json / OAuth。
- */
-const PI_PROVIDER_ENV_KEYS: Record<string, string> = {
-    anthropic: 'ANTHROPIC_API_KEY',
-    openai: 'OPENAI_API_KEY',
-    deepseek: 'DEEPSEEK_API_KEY',
-    google: 'GEMINI_API_KEY',
-    groq: 'GROQ_API_KEY',
-    openrouter: 'OPENROUTER_API_KEY',
-    xai: 'XAI_API_KEY',
-    mistral: 'MISTRAL_API_KEY',
-    fireworks: 'FIREWORKS_API_KEY',
-    together: 'TOGETHER_API_KEY',
-    cerebras: 'CEREBRAS_API_KEY',
-    nvidia: 'NVIDIA_API_KEY',
-    baseten: 'BASETEN_API_KEY',
-    zai: 'ZAI_API_KEY',
-    'zai-cn': 'ZAI_CODING_CN_API_KEY',
-    minimax: 'MINIMAX_API_KEY',
-    moonshot: 'MOONSHOT_API_KEY',
-    kimi: 'KIMI_API_KEY',
-    qwen: 'QWEN_TOKEN_PLAN_API_KEY',
-    'qwen-cn': 'QWEN_TOKEN_PLAN_CN_API_KEY',
-    xiaomi: 'XIAOMI_API_KEY',
-    azure: 'AZURE_OPENAI_API_KEY',
-    opencode: 'OPENCODE_API_KEY',
-    cloudflare: 'CLOUDFLARE_API_KEY',
-};
 
 /** 单工具执行看门狗：超限强制中止本次运行 */
 const TOOL_WATCHDOG_MS = 10 * 60 * 1000;
