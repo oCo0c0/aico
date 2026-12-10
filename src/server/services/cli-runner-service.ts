@@ -44,16 +44,16 @@ function readCustomRecord(id: string): ModelProviderRecord | undefined {
  * 调用方自行负责 initialize()/dispose() 生命周期。
  * 路由规则与 CLIRunnerService 一致：
  * - 内置 id → 对应 Provider 全新实例
- * - 自定义供应商记录 → CUSTOM_MODEL_ENGINE_ID 引擎实例，并注入端点配置
+ * - 自定义供应商记录 → 按记录 protocol 分发引擎（anthropic→claude / openai-compat→同名引擎），并注入端点配置
  */
 export function createConfiguredProviderFor(providerId: string): CLIProvider {
     if (isBuiltinProviderId(providerId)) {
         return createProvider(providerId) ?? createProvider(DEFAULT_PROVIDER_ID)!;
     }
 
-    // 自定义供应商记录：经引擎 Provider 执行并注入端点配置
-    const engine = createProvider(CUSTOM_MODEL_ENGINE_ID) ?? getProvider(CUSTOM_MODEL_ENGINE_ID)!;
+    // 自定义供应商记录：按 protocol 分发引擎并注入端点配置
     const rec = readCustomRecord(providerId);
+    const engine = resolveEngineForRecord(rec);
     if (rec) {
         engine.setModelRecord?.({
             baseUrl: rec.baseUrl,
@@ -62,6 +62,18 @@ export function createConfiguredProviderFor(providerId: string): CLIProvider {
         });
     }
     return engine;
+}
+
+/**
+ * 按记录 protocol 解析执行引擎（共享路由规则）：
+ * - protocol='openai-compat' → openai-compat 引擎（自建 agent loop + 平台工具面）
+ * - 其余（anthropic / 缺省 / 记录缺失）→ CUSTOM_MODEL_ENGINE_ID（claude 引擎，Anthropic 兼容端点）
+ */
+function resolveEngineForRecord(rec: ModelProviderRecord | undefined): CLIProvider {
+    if (rec?.protocol === 'openai-compat') {
+        return createProvider('openai-compat') ?? getProvider('openai-compat')!;
+    }
+    return createProvider(CUSTOM_MODEL_ENGINE_ID) ?? getProvider(CUSTOM_MODEL_ENGINE_ID)!;
 }
 
 /**
@@ -191,11 +203,11 @@ export class CLIRunnerService {
     constructor(activeProviderId: string = DEFAULT_PROVIDER_ID) {
         const builtin = isBuiltinProviderId(activeProviderId);
         if (!builtin) {
-            // 自定义供应商记录：经 Claude 引擎调用 Anthropic 兼容端点（如智谱）
+            // 自定义供应商记录：按 protocol 分发引擎（anthropic→claude / openai-compat→自建引擎）
             const rec = readCustomRecord(activeProviderId);
             if (rec) {
                 this.modelRecordId = activeProviderId;
-                this.provider = getProvider(CUSTOM_MODEL_ENGINE_ID)!;
+                this.provider = resolveEngineForRecord(rec);
                 this.activeProviderId = activeProviderId;
                 this.applyModelRecord(rec);
                 this.provider.initialize().catch(() => {
@@ -349,19 +361,19 @@ export class CLIRunnerService {
         }
 
         if (!builtin) {
-            // 自定义供应商记录：读取 models.json 中的 kind='custom' 记录，经 Claude 引擎调用 Anthropic 兼容端点
+            // 自定义供应商记录：按 protocol 分发引擎（anthropic→claude / openai-compat→自建引擎）
             const rec = readCustomRecord(providerId);
             if (!rec) {
                 throw new Error(`Unknown custom provider: ${providerId}`);
             }
             this.modelRecordId = providerId;
-            const engine = getProvider(CUSTOM_MODEL_ENGINE_ID);
-            if (!engine || typeof engine.setModelRecord !== 'function') {
-                throw new Error(`Provider "${CUSTOM_MODEL_ENGINE_ID}" does not support custom model routing`);
+            const engine = resolveEngineForRecord(rec);
+            if (typeof engine.setModelRecord !== 'function') {
+                throw new Error(`Provider "${providerId}" (protocol=${rec.protocol ?? 'anthropic'}) does not support custom model routing`);
             }
             this.provider = engine;
             this.activeProviderId = providerId;
-            // 注入 baseUrl/apiKey/defaultModel 到引擎，bridge 重启时加载新 env
+            // 注入 baseUrl/apiKey/defaultModel 到引擎（openai-compat 引擎直接消费；claude 引擎经 bridge 重启加载 env）
             this.applyModelRecord(rec);
             await this.provider.initialize();
             return;

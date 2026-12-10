@@ -13,6 +13,7 @@ import type {CLIProvider, CLIProviderCapabilities, CLIProviderStatus, ProviderMo
 import {ClaudeProvider} from './claude-provider.js';
 import {CodexProvider} from './codex-provider.js';
 import {PiProvider} from './pi-provider.js';
+import {OpenAICompatProvider} from './openai-compat-provider.js';
 
 /** Provider 工厂：每次调用返回全新实例（多任务并行需要独立子进程） */
 type ProviderFactory = () => CLIProvider;
@@ -37,6 +38,7 @@ export function registerProvider(factory: ProviderFactory): void {
 registerProvider(() => new ClaudeProvider());
 registerProvider(() => new CodexProvider());
 registerProvider(() => new PiProvider());
+registerProvider(() => new OpenAICompatProvider());
 
 /** 兜底 Provider ID（配置缺失/非法时使用） */
 export const DEFAULT_PROVIDER_ID = 'claude';
