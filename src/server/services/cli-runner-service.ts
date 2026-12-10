@@ -364,7 +364,7 @@ export class CLIRunnerService {
                 const rec = readCustomRecord(this.modelRecordId);
                 if (rec) {
                     modelOptions = {
-                        model: rec.defaultModel || rec.models?.[0] || settings.model,
+                        model: rec.defaultModel || rec.models?.[0]?.id || settings.model,
                         streaming: settings.streaming,
                     };
                 }

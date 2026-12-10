@@ -570,8 +570,11 @@ export class PiProvider implements CLIProvider {
                     if (rec.kind !== 'pi' || !rec.enabled) continue;
                     const providerId = rec.id.startsWith('pi:') ? rec.id.slice(3) : rec.id;
                     const known = new Set(models.filter((m) => m.provider === providerId).map((m) => m.id));
-                    const customModels = rec.models?.length ? rec.models : rec.defaultModel ? [rec.defaultModel] : [];
-                    for (const modelId of customModels) {
+                    // v2：rec.models 为 ModelEntry[]，归一到模型 id 后并入
+                    const customModelIds = rec.models?.length
+                        ? rec.models.map((m) => m.id)
+                        : rec.defaultModel ? [rec.defaultModel] : [];
+                    for (const modelId of customModelIds) {
                         if (known.has(modelId)) continue;
                         known.add(modelId);
                         models.push({provider: providerId, id: modelId, name: modelId});
@@ -1104,7 +1107,7 @@ export class PiProvider implements CLIProvider {
             if (rec) {
                 return {
                     provider: rec.id.startsWith('pi:') ? rec.id.slice(3) : rec.id,
-                    model: model || rec.defaultModel || rec.models?.[0],
+                    model: model || rec.defaultModel || rec.models?.[0]?.id,
                 };
             }
         } catch {

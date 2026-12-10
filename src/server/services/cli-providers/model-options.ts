@@ -11,19 +11,23 @@
  * value=label=model=具体模型名（引擎的 model 参数可直接解析，运行时下发）。
  * defaultModel 置顶；与已有条目实际模型重名或列表内重复的项跳过。
  *
+ * @param record.models v2 结构为 ModelEntry[]，旧调用方传 string[] 亦兼容（内部归一到模型 id）
  * @returns 新的 tiers 数组（不修改入参）
  */
 export function mergeOwnModelsIntoTiers(
     tiers: Array<{value: string; label: string; model: string}>,
-    record: {models?: string[]; defaultModel?: string} | undefined | null,
+    record: {models?: Array<string | {id: string}>; defaultModel?: string} | undefined | null,
 ): Array<{value: string; label: string; model: string}> {
     if (!record || (record.models === undefined && !record.defaultModel)) return tiers;
     const result = [...tiers];
     const known = new Set(result.map((t) => t.model));
     const seen = new Set<string>();
 
+    // 记录内的模型归一到 id（ModelEntry → id；string 直接用）
+    const recordModelIds = (record.models ?? []).map((m) => (typeof m === 'string' ? m : m.id));
+
     // defaultModel 置顶
-    const models = [...(record.models ?? [])];
+    const models = [...recordModelIds];
     if (record.defaultModel) {
         const idx = models.indexOf(record.defaultModel);
         if (idx > 0) models.splice(idx, 1);

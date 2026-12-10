@@ -27,35 +27,80 @@ import {
 import type {
     ExternalSourceStatus,
     ImportSummary,
+    ModelEntry,
+    ModelPricing,
     ModelProviderInput,
     ModelProviderRecord,
     ModelProvidersFile,
+    SafeModelProviderRecord,
 } from './model-provider-types.js';
-
-/** 对外暴露的安全视图：apiKey 被脱敏为布尔标记 + 掩码 */
-export interface SafeModelProviderRecord {
-    id: string;
-    kind: ModelProviderRecord['kind'];
-    label: string;
-    enabled: boolean;
-    /** 是否已配置 API Key */
-    hasApiKey: boolean;
-    /** API Key 掩码（如 sk-…abcd），未配置时为 undefined */
-    apiKeyMasked?: string;
-    baseUrl?: string;
-    env?: Record<string, string>;
-    models: string[];
-    defaultModel?: string;
-    source: ModelProviderRecord['source'];
-    importedFrom?: string;
-    importedAt?: string;
-    updatedAt: string;
-}
+import {inferProtocol} from './model-provider-types.js';
 
 /** 掩码显示：保留前 4 位与后 4 位，其余用 … 替代 */
 function maskApiKey(key: string): string {
     if (key.length <= 8) return `${key.slice(0, 2)}…`;
     return `${key.slice(0, 4)}…${key.slice(-4)}`;
+}
+
+// === v2 归一化（磁盘旧格式 → 内存 ModelEntry 结构） ===
+
+/** 清洗单个定价对象：非数字字段丢弃 */
+function normalizePricing(raw: unknown): ModelPricing | undefined {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const p = raw as Record<string, unknown>;
+    const inputPerM = Number(p.inputPerM);
+    const outputPerM = Number(p.outputPerM);
+    if (!Number.isFinite(inputPerM) || !Number.isFinite(outputPerM)) return undefined;
+    const pricing: ModelPricing = {inputPerM, outputPerM};
+    const cacheRead = Number(p.cacheReadPerM);
+    const cacheWrite = Number(p.cacheWritePerM);
+    if (Number.isFinite(cacheRead)) pricing.cacheReadPerM = cacheRead;
+    if (Number.isFinite(cacheWrite)) pricing.cacheWritePerM = cacheWrite;
+    if (p.currency === 'USD' || p.currency === 'CNY') pricing.currency = p.currency;
+    return pricing;
+}
+
+/**
+ * 归一化单个模型条目：string → {id}；对象 → 清洗保留合法字段；非法 → null。
+ * 导出供路由层在写入前复用同一套清洗规则。
+ */
+export function normalizeModelEntry(raw: unknown): ModelEntry | null {
+    if (typeof raw === 'string') return raw.trim() ? {id: raw.trim()} : null;
+    if (!raw || typeof raw !== 'object') return null;
+    const m = raw as Record<string, unknown>;
+    if (typeof m.id !== 'string' || !m.id.trim()) return null;
+    const entry: ModelEntry = {id: m.id.trim()};
+    if (typeof m.label === 'string' && m.label.trim()) entry.label = m.label.trim();
+    const cw = Number(m.contextWindow);
+    if (Number.isFinite(cw) && cw > 0) entry.contextWindow = Math.floor(cw);
+    const mt = Number(m.maxTokens);
+    if (Number.isFinite(mt) && mt > 0) entry.maxTokens = Math.floor(mt);
+    const pricing = normalizePricing(m.pricing);
+    if (pricing) entry.pricing = pricing;
+    if (m.capabilities && typeof m.capabilities === 'object') {
+        const c = m.capabilities as Record<string, unknown>;
+        const caps: ModelEntry['capabilities'] = {};
+        if (c.vision === true) caps.vision = true;
+        if (c.tools === true) caps.tools = true;
+        if (c.thinking === true) caps.thinking = true;
+        if (Object.keys(caps).length > 0) entry.capabilities = caps;
+    }
+    return entry;
+}
+
+/** 归一化整条磁盘记录（v1 string[] models / 缺失 protocol → 按 kind 推断回填） */
+function normalizeRecord(raw: Record<string, unknown>): ModelProviderRecord | null {
+    if (!raw || typeof raw.id !== 'string' || !raw.id) return null;
+    const models = Array.isArray(raw.models)
+        ? raw.models.map(normalizeModelEntry).filter((m): m is ModelEntry => m !== null)
+        : [];
+    const rec = {...raw} as unknown as ModelProviderRecord;
+    rec.models = models;
+    if (rec.protocol === undefined) {
+        const inferred = inferProtocol(rec.kind);
+        if (inferred) rec.protocol = inferred;
+    }
+    return rec;
 }
 
 /**
@@ -92,22 +137,25 @@ export class ModelProviderStore {
         return getOrCreateSecretKeyFromFile(this.secretFile);
     }
 
-    /** 加载整份文件，容错返回空结构 */
+    /** 加载整份文件，容错返回空结构（磁盘 v1/v2 均归一化为 v2 内存结构） */
     private loadFile(): ModelProvidersFile {
-        if (!fs.existsSync(this.file)) return {version: 1, providers: []};
+        if (!fs.existsSync(this.file)) return {version: 2, providers: []};
         try {
             const parsed = JSON.parse(fs.readFileSync(this.file, 'utf-8')) as ModelProvidersFile;
-            if (!parsed || !Array.isArray(parsed.providers)) return {version: 1, providers: []};
-            return parsed;
+            if (!parsed || !Array.isArray(parsed.providers)) return {version: 2, providers: []};
+            const providers = parsed.providers
+                .map((r) => normalizeRecord(r as unknown as Record<string, unknown>))
+                .filter((r): r is ModelProviderRecord => r !== null);
+            return {version: 2, providers};
         } catch {
-            return {version: 1, providers: []};
+            return {version: 2, providers: []};
         }
     }
 
-    /** 保存整份文件 */
+    /** 保存整份文件（落盘即升级为 v2） */
     private saveFile(data: ModelProvidersFile): void {
         this.ensureDir();
-        fs.writeFileSync(this.file, JSON.stringify(data, null, 2), 'utf-8');
+        fs.writeFileSync(this.file, JSON.stringify({...data, version: 2}, null, 2), 'utf-8');
     }
 
     /** 将磁盘记录（apiKey 密文）解密为内存记录（apiKey 明文） */
@@ -224,8 +272,11 @@ export class ModelProviderStore {
                 ...prev,
                 ...input,
                 apiKey,
-                // models/env 缺省（undefined）时保留旧值，避免 API 部分更新误清空已有配置
-                models: input.models !== undefined ? input.models : prev.models,
+                // models/env 缺省（undefined）时保留旧值，避免 API 部分更新误清空已有配置；
+                // models 元素允许 string | ModelEntry（写入前统一归一化）
+                models: input.models !== undefined
+                    ? input.models.map(normalizeModelEntry).filter((m): m is ModelEntry => m !== null)
+                    : prev.models,
                 env: input.env !== undefined ? input.env : prev.env,
                 updatedAt: new Date().toISOString(),
             };
@@ -233,7 +284,9 @@ export class ModelProviderStore {
         } else {
             next = {
                 ...input,
-                models: input.models ?? [],
+                models: input.models
+                    ? input.models.map(normalizeModelEntry).filter((m): m is ModelEntry => m !== null)
+                    : [],
                 updatedAt: new Date().toISOString(),
             };
             data.providers.push(this.encryptRecord(next));
@@ -314,6 +367,7 @@ function toSafeRecord(rec: ModelProviderRecord): SafeModelProviderRecord {
     return {
         id: rec.id,
         kind: rec.kind,
+        protocol: rec.protocol,
         label: rec.label,
         enabled: rec.enabled,
         hasApiKey: !!rec.apiKey,

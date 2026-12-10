@@ -58,7 +58,7 @@ describe('ModelProviderStore', () => {
     });
 
     it('masks apiKey in safe view', () => {
-        store.upsert(makeRecord({id: 'claude', apiKey: 'sk-test-1234567890', models: ['m1']}));
+        store.upsert(makeRecord({id: 'claude', apiKey: 'sk-test-1234567890', models: [{id: 'm1'}]}));
 
         const safe = store.listSafe();
         expect(safe[0].hasApiKey).toBe(true);
@@ -76,7 +76,7 @@ describe('ModelProviderStore', () => {
     });
 
     it('preserves existing models/env when upserting without them (partial update)', () => {
-        store.upsert(makeRecord({id: 'claude', apiKey: 'k1', models: ['m1', 'm2'], env: {A: '1'}}));
+        store.upsert(makeRecord({id: 'claude', apiKey: 'k1', models: [{id: 'm1'}, {id: 'm2'}], env: {A: '1'}}));
         // 部分更新：不传 models/env（undefined），应保留旧值，避免误清空
         store.upsert({
             ...makeRecord({id: 'claude', label: 'Renamed'}),
@@ -87,7 +87,7 @@ describe('ModelProviderStore', () => {
         const rec = store.get('claude')!;
         expect(rec.label).toBe('Renamed');
         expect(rec.apiKey).toBe('k1');
-        expect(rec.models).toEqual(['m1', 'm2']);
+        expect(rec.models).toEqual([{id: 'm1'}, {id: 'm2'}]);
         expect(rec.env).toEqual({A: '1'});
     });
 
@@ -142,14 +142,110 @@ describe('mergeExternalProviders', () => {
     });
 
     it('keeps existing fields when incoming detection is partial (no data loss)', () => {
-        const existing = [makeRecord({id: 'claude', apiKey: 'sk-old', baseUrl: 'https://a', models: ['m1']})];
+        const existing = [makeRecord({id: 'claude', apiKey: 'sk-old', baseUrl: 'https://a', models: [{id: 'm1'}]})];
         // 本次检测未拿到 apiKey / baseUrl（环境变量缺失），只更新到模型列表 → 不应清空已有字段
-        const incoming = [makeRecord({id: 'claude', apiKey: undefined, baseUrl: undefined, models: ['m1', 'm2']})];
+        const incoming = [makeRecord({id: 'claude', apiKey: undefined, baseUrl: undefined, models: [{id: 'm1'}, {id: 'm2'}]})];
 
         const merged = mergeExternalProviders(existing, incoming);
         expect(merged).toHaveLength(1);
         expect(merged[0].apiKey).toBe('sk-old');
         expect(merged[0].baseUrl).toBe('https://a');
-        expect(merged[0].models).toEqual(['m1', 'm2']);
+        expect(merged[0].models).toEqual([{id: 'm1'}, {id: 'm2'}]);
+    });
+});
+
+describe('models.json v2 归一化', () => {
+    let tempDir: string;
+    let store: ModelProviderStore;
+
+    beforeEach(() => {
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'model-provider-test-'));
+        store = new ModelProviderStore(tempDir);
+    });
+
+    afterEach(() => {
+        fs.rmSync(tempDir, {recursive: true, force: true});
+    });
+
+    it('v1 文件（models 为 string[]）load 后归一为 ModelEntry[]，protocol 按 kind 推断', () => {
+        fs.writeFileSync(path.join(tempDir, 'models.json'), JSON.stringify({
+            version: 1,
+            providers: [{
+                id: 'deepseek', kind: 'pi', label: 'DeepSeek', enabled: true,
+                models: ['deepseek-chat', 'deepseek-reasoner'], source: 'manual',
+                updatedAt: '2026-01-01T00:00:00Z',
+            }],
+        }));
+        const rec = store.get('deepseek')!;
+        expect(rec.models).toEqual([{id: 'deepseek-chat'}, {id: 'deepseek-reasoner'}]);
+        expect(rec.protocol).toBe('pi-native');
+    });
+
+    it('v2 记录带元数据：load 后字段保留', () => {
+        fs.writeFileSync(path.join(tempDir, 'models.json'), JSON.stringify({
+            version: 2,
+            providers: [{
+                id: 'custom-1', kind: 'custom', label: '中转', enabled: true,
+                protocol: 'anthropic', source: 'manual',
+                updatedAt: '2026-01-01T00:00:00Z',
+                models: [{id: 'claude-sonnet-4-5', contextWindow: 200000, pricing: {inputPerM: 3, outputPerM: 15}}],
+            }],
+        }));
+        const rec = store.get('custom-1')!;
+        expect(rec.protocol).toBe('anthropic');
+        expect(rec.models[0].contextWindow).toBe(200000);
+        expect(rec.models[0].pricing?.outputPerM).toBe(15);
+    });
+
+    it('upsert 接受 string | ModelEntry 混合数组并归一化；save 落盘 version 2', () => {
+        store.upsert({
+            id: 'x', kind: 'custom', label: 'x', enabled: true, source: 'manual',
+            models: ['legacy-name', {id: 'meta-name', contextWindow: 128000}],
+        });
+        const onDisk = JSON.parse(fs.readFileSync(path.join(tempDir, 'models.json'), 'utf-8'));
+        expect(onDisk.version).toBe(2);
+        expect(onDisk.providers[0].models).toEqual([
+            {id: 'legacy-name'},
+            {id: 'meta-name', contextWindow: 128000},
+        ]);
+    });
+
+    it('listSafe 返回 ModelEntry[] 且非法元数据被清洗', () => {
+        fs.writeFileSync(path.join(tempDir, 'models.json'), JSON.stringify({
+            version: 2,
+            providers: [{
+                id: 'dirty', kind: 'custom', label: 'd', enabled: true, source: 'manual',
+                updatedAt: '2026-01-01T00:00:00Z',
+                models: [
+                    'ok-model',
+                    {id: 'bad-num', contextWindow: 'not-a-number' as unknown as number},
+                    {id: 'bad-pricing', pricing: {inputPerM: 'x' as unknown as number}},
+                    42 as unknown as string, // 非字符串非对象 → 丢弃
+                    '', // 空字符串 → 丢弃
+                ],
+            }],
+        }));
+        const safe = store.listSafe()[0];
+        expect(safe.models).toEqual([{id: 'ok-model'}, {id: 'bad-num'}, {id: 'bad-pricing'}]);
+        expect(safe.protocol).toBe('anthropic');
+    });
+
+    it('旧 v1 文件保存后升级为 v2 且 apiKey 解密链路不变', () => {
+        fs.writeFileSync(path.join(tempDir, 'models.json'), JSON.stringify({
+            version: 1,
+            providers: [{
+                id: 'claude', kind: 'claude', label: 'C', enabled: true,
+                apiKey: 'sk-legacy-key-123', models: ['m'], source: 'external',
+                updatedAt: '2026-01-01T00:00:00Z',
+            }],
+        }));
+        // 旧文件中的明文 key（未加密标记）读出后为明文，保存时走加密链路
+        const rec = store.get('claude')!;
+        expect(rec.apiKey).toBe('sk-legacy-key-123');
+        store.upsert({id: 'claude', kind: 'claude', label: 'C2', enabled: true, source: 'external'});
+        const onDisk = JSON.parse(fs.readFileSync(path.join(tempDir, 'models.json'), 'utf-8'));
+        expect(onDisk.version).toBe(2);
+        expect(onDisk.providers[0].apiKey).toMatch(/^enc:v1:/);
+        expect(store.get('claude')!.apiKey).toBe('sk-legacy-key-123');
     });
 });
