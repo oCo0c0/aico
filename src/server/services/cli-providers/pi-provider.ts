@@ -791,10 +791,24 @@ export class PiProvider implements CLIProvider {
                     // 上下文用量：模型返回的真实 usage（与 pi 自身压缩触发同口径：input+output+cacheRead+cacheWrite）
                     if (finished?.role === 'assistant' && finished.usage && finished.stopReason !== 'error' && finished.stopReason !== 'aborted') {
                         const u = finished.usage;
+                        const inputTok = Number(u.input) || 0;
+                        const outputTok = Number(u.output) || 0;
                         const used = Number(u.totalTokens)
-                            || (Number(u.input) + Number(u.output) + Number(u.cacheRead) + Number(u.cacheWrite));
+                            || (inputTok + outputTok + (Number(u.cacheRead) || 0) + (Number(u.cacheWrite) || 0));
                         if (used > 0) {
-                            options?.onOutput?.('', {type: 'usage', usedTokens: used, contextWindow: lastContextWindow});
+                            options?.onOutput?.('', {
+                                type: 'usage',
+                                usedTokens: used,
+                                contextWindow: lastContextWindow,
+                                // v2：原始 token 拆分（成本闭环累加计费）。
+                                // 仅在拆分字段非零时注入（totalTokens 兜底场景可能只有汇总值）
+                                ...(inputTok > 0 || outputTok > 0 ? {
+                                    inputTokens: inputTok,
+                                    outputTokens: outputTok,
+                                    cacheReadTokens: Number(u.cacheRead) || 0,
+                                    cacheWriteTokens: Number(u.cacheWrite) || 0,
+                                } : {}),
+                            });
                         }
                     }
                     flushThinking();
