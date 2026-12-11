@@ -37,13 +37,19 @@ export interface UpdateState {
         | 'checking'        // 正在检查
         | 'available'       // 发现新版本（随后自动开始下载）
         | 'not-available'   // 已是最新
-        | 'downloading'     // 下载中（percent 0-100）
+        | 'downloading'     // 下载中（percent 0-100 + 速度/字节数明细）
         | 'downloaded'      // 下载完成，可安装
         | 'error';          // 出错（message 为摘要）
     /** 相关版本号（available/not-available/downloaded 时携带） */
     version?: string;
     /** 下载进度百分比（downloading 时携带） */
     percent?: number;
+    /** 下载速度（字节/秒，downloading 时携带） */
+    bytesPerSecond?: number;
+    /** 已下载字节数（downloading 时携带） */
+    transferred?: number;
+    /** 总字节数（downloading 时携带） */
+    total?: number;
     /** 错误摘要（error 时携带，已截断） */
     message?: string;
 }
@@ -55,4 +61,24 @@ const ERROR_MESSAGE_MAX = 200;
 export function normalizeUpdateError(err: unknown): string {
     const raw = err instanceof Error ? err.message : String(err);
     return raw.length > ERROR_MESSAGE_MAX ? `${raw.slice(0, ERROR_MESSAGE_MAX)}…` : raw;
+}
+
+/** 字节数格式化：B → KB → MB → GB（一位小数；入参非法返回 '—'） */
+export function formatBytes(bytes: number | undefined): string {
+    if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '—';
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ['KB', 'MB', 'GB'];
+    let value = bytes;
+    let unit = -1;
+    do {
+        value /= 1024;
+        unit++;
+    } while (value >= 1024 && unit < units.length - 1);
+    return `${value.toFixed(1)} ${units[unit]}`;
+}
+
+/** 下载速度格式化：formatBytes + '/s' */
+export function formatSpeed(bytesPerSecond: number | undefined): string {
+    if (bytesPerSecond === undefined || !Number.isFinite(bytesPerSecond) || bytesPerSecond < 0) return '—';
+    return `${formatBytes(bytesPerSecond)}/s`;
 }

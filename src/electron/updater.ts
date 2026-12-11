@@ -78,7 +78,13 @@ export function setupUpdater(opts: {
     autoUpdater.on('update-not-available', (info) =>
         pushState({status: 'not-available', version: info.version}, opts.getWindow));
     autoUpdater.on('download-progress', (progress) =>
-        pushState({status: 'downloading', percent: Math.round(progress.percent)}, opts.getWindow));
+        pushState({
+            status: 'downloading',
+            percent: Math.round(progress.percent),
+            bytesPerSecond: Math.round(progress.bytesPerSecond),
+            transferred: Math.round(progress.transferred),
+            total: Math.round(progress.total),
+        }, opts.getWindow));
     autoUpdater.on('update-downloaded', (info) =>
         pushState({status: 'downloaded', version: info.version}, opts.getWindow));
     autoUpdater.on('error', (err) =>

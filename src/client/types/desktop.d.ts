@@ -43,6 +43,12 @@ declare global {
         version?: string;
         /** 下载进度百分比（downloading 时携带） */
         percent?: number;
+        /** 下载速度（字节/秒，downloading 时携带） */
+        bytesPerSecond?: number;
+        /** 已下载字节数（downloading 时携带） */
+        transferred?: number;
+        /** 总字节数（downloading 时携带） */
+        total?: number;
         /** 错误摘要（error 时携带） */
         message?: string;
     }

@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {isAutoUpdateSupported, normalizeUpdateError, type UpdateEnv} from './update-support';
+import {formatBytes, formatSpeed, isAutoUpdateSupported, normalizeUpdateError, type UpdateEnv} from './update-support';
 
 /** 快速构造环境输入（测试里只覆写关心的字段） */
 const env = (overrides: Partial<UpdateEnv> = {}): UpdateEnv => ({
@@ -44,5 +44,37 @@ describe('normalizeUpdateError', () => {
         const out = normalizeUpdateError(long);
         expect(out.length).toBe(201); // 200 + 省略号
         expect(out.endsWith('…')).toBe(true);
+    });
+});
+
+describe('formatBytes / formatSpeed（下载进度明细格式化）', () => {
+    it('字节区间原样展示 B', () => {
+        expect(formatBytes(0)).toBe('0 B');
+        expect(formatBytes(512)).toBe('512 B');
+        expect(formatBytes(1023)).toBe('1023 B');
+    });
+
+    it('KB/MB/GB 换算一位小数', () => {
+        expect(formatBytes(1024)).toBe('1.0 KB');
+        expect(formatBytes(1536)).toBe('1.5 KB');
+        expect(formatBytes(1024 * 1024)).toBe('1.0 MB');
+        expect(formatBytes(140 * 1024 * 1024)).toBe('140.0 MB');
+        expect(formatBytes(1.5 * 1024 * 1024 * 1024)).toBe('1.5 GB');
+    });
+
+    it('超大值封顶 GB（不再进更大单位）', () => {
+        expect(formatBytes(10 * 1024 * 1024 * 1024)).toBe('10.0 GB');
+    });
+
+    it('非法入参返回占位符', () => {
+        expect(formatBytes(undefined)).toBe('—');
+        expect(formatBytes(NaN)).toBe('—');
+        expect(formatBytes(-5)).toBe('—');
+        expect(formatSpeed(undefined)).toBe('—');
+    });
+
+    it('formatSpeed = formatBytes + /s', () => {
+        expect(formatSpeed(1024 * 512)).toBe('512.0 KB/s');
+        expect(formatSpeed(0)).toBe('0 B/s');
     });
 });

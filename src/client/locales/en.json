@@ -987,6 +987,10 @@
     "later": "Later",
     "error": "Failed to check for updates: {{message}}",
     "errorShort": "Check failed: {{message}}",
-    "status": "Update status"
+    "status": "Update status",
+    "progressTitle": "Downloading new version {{version}}",
+    "speed": "{{speed}}",
+    "minimize": "Minimize",
+    "restoreProgress": "Show download progress"
   }
 }

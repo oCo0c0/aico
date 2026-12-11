@@ -1015,6 +1015,10 @@
     "later": "稍后",
     "error": "检查更新失败：{{message}}",
     "errorShort": "检查失败：{{message}}",
-    "status": "更新状态"
+    "status": "更新状态",
+    "progressTitle": "正在下载新版本 {{version}}",
+    "speed": "{{speed}}",
+    "minimize": "最小化",
+    "restoreProgress": "展开下载进度"
   }
 }
