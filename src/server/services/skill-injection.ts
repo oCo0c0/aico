@@ -131,3 +131,30 @@ export function argsAfterGesture(text: string, name: string): string {
     }
     return '';
 }
+
+// === 渐进披露目录（对齐 Anthropic Agent Skills 规范） ===
+
+/**
+ * 渲染技能目录（渐进披露）。
+ *
+ * 业界机制：模型自主调用 = 把每个技能的 name + description（很小的清单）注入上下文，
+ * 模型判断任务匹配后自主用文件工具读取 SKILL.md 全文（渐进披露：清单常驻、正文按需）。
+ * 用户显式 /name 手势注入（buildSkillInjections）保留不变，两条路并存。
+ */
+export function renderSkillCatalog(skills: ExternalSkill[]): string {
+    if (skills.length === 0) return '';
+    const rows = skills.map((s) => {
+        const desc = s.description?.trim() || '(无描述)';
+        return `- **${s.name}**：${desc}\n  （SKILL.md：${s.filePath}）`;
+    });
+    return '\n\n---\n\n## 可用技能（Skills）\n\n'
+        + '以下是可用技能清单。当任务与某个技能的描述匹配时，**先用文件读取工具打开其 SKILL.md 全文**，'
+        + '再按其中的流程与规范执行（渐进披露：清单常驻，正文按需加载）。'
+        + '用户消息中以 `/技能名` 开头时表示显式调用该技能（此时正文已自动注入，无需再读）：\n\n'
+        + rows.join('\n');
+}
+
+/** 收集全部可用技能并渲染为渐进披露目录（无技能返回空串） */
+export async function buildSkillCatalog(): Promise<string> {
+    return renderSkillCatalog(await collectExternalSkills());
+}

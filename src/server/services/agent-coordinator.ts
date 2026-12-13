@@ -24,7 +24,7 @@ import type {MemoryService} from './memory/memory-service.js';
 import type {AttachmentStore, StoredAttachment} from './attachment-store.js';
 import {formatAttachmentsBlock} from './attachment-store.js';
 import {isStepWorthyTool} from '../platform/tool-catalog.js';
-import {buildSkillInjections} from './skill-injection.js';
+import {buildSkillInjections, buildSkillCatalog} from './skill-injection.js';
 import {buildTranscript} from '../utils/transcript.js';
 import {resolveMcpServerMap} from '../utils/skill-utils.js';
 import type {McpServerMap} from './cli-providers/types.js';
@@ -633,6 +633,9 @@ export class AgentCoordinator {
         let overall: 'completed' | 'failed' | 'aborted' = 'completed';
         let attachmentsInjected = false;
         let mcpHintInjected = false;
+        // 技能目录（渐进披露）：execute 生命周期准备一次（首个 prompt 注入，同 MCP hint 模式）
+        const skillCatalog = await buildSkillCatalog().catch(() => '');
+        let skillCatalogInjected = false;
 
         for (const sub of subTasks) {
             if (controller.signal.aborted) {
@@ -677,6 +680,11 @@ export class AgentCoordinator {
             if (mcp.hint && !mcpHintInjected) {
                 subPrompt += mcp.hint;
                 mcpHintInjected = true;
+            }
+            // 技能目录只注入首个实际执行的子任务（模型按描述自主读 SKILL.md，全文按需加载）
+            if (skillCatalog && !skillCatalogInjected) {
+                subPrompt += skillCatalog;
+                skillCatalogInjected = true;
             }
 
             const result = await this.runBridgeWithTurnContinuation(
@@ -847,11 +855,7 @@ export class AgentCoordinator {
         };
         try {
             const readiness = this.config.ensureMcpReady ? await this.config.ensureMcpReady(names) : [];
-            // 就绪结论压缩为一行（多 server 时不刷屏）；失败项单独一行带原因
-            const okServers = readiness.filter(r => r.ok);
-            if (okServers.length > 0) {
-                await logLine(`🔌 MCP 已就绪：${okServers.map(r => `${r.name}(${r.toolCount ?? '?'})`).join('、')}`);
-            }
+            // 就绪是常态，不打日志（业界同款：基础设施静默、失败才报）；失败项单独一行带原因
             for (const f of readiness.filter(r => !r.ok)) {
                 await logLine(`⚠️ MCP「${f.name}」连接失败：${f.reason ?? '未知原因'}（本轮不可用）`);
             }
@@ -863,14 +867,12 @@ export class AgentCoordinator {
             const {map} = resolveMcpServerMap(names, mcpService as Parameters<typeof resolveMcpServerMap>[1]);
             if (!map) return {};
 
-            // 模型侧 hint：明确告知已挂载的工具面，引导按需调用而不是猜/编
-            const rows = readiness.length > 0
-                ? readiness.filter(r => r.ok).map(r => ({name: r.name, count: r.toolCount}))
-                : names.map(name => ({name, count: undefined as number | undefined}));
+            // 模型侧 hint：单行告知（工具 schema 已由协议层 listTools 进入模型上下文，
+            // 不再逐 server 列清单——重复信息白吃 token；仅保留「优先用工具别编造」的取向引导）
+            const okCount = readiness.filter(r => r.ok).length;
             const hint = '\n\n---\n\n## 可用 MCP 工具\n\n'
-                + '本会话已挂载以下 MCP server 的工具（工具名形如 `server__tool` 或 `mcp__adw-platform__server__tool`）。'
-                + '当任务涉及这些外部系统能力（查询/操作外部系统等）时，**优先使用这些工具**，不要凭记忆猜测或编造数据：\n'
-                + rows.map(r => `- ${r.name}（${r.count ?? '?'} 个工具）`).join('\n');
+                + `本会话已挂载 ${okCount > 0 ? okCount : names.length} 个 MCP server 的工具（工具名形如 server__tool 或 mcp__adw-platform__server__tool）。`
+                + '任务涉及外部系统（查询/操作外部数据等）时，**优先使用这些工具**，不要凭记忆猜测或编造数据。';
             return {map, hint};
         } catch (err) {
             await logLine(`⚠️ MCP 准备失败（不影响执行，仅本轮无 MCP 工具）：${getErrorMessage(err)}`);
@@ -990,6 +992,9 @@ export class AgentCoordinator {
         if (session.transcript) prompt += continuityBlock(session.transcript);
         // MCP 工具面 hint：告知已挂载的 server 与按需调用取向
         if (mcp.hint) prompt += mcp.hint;
+        // 技能目录（渐进披露）：单次执行路径就地准备（与子任务路径同机制）
+        const skillCatalog = await buildSkillCatalog().catch(() => '');
+        if (skillCatalog) prompt += skillCatalog;
 
         const result = await this.runBridgeWithTurnContinuation(
             executionId,

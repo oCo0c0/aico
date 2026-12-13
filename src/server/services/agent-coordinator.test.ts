@@ -287,7 +287,7 @@ describe('AgentCoordinator MCP 上下文（prepareMcpContext）', () => {
         return {coord, added};
     }
 
-    it('已启用 server：等就绪 → 组 map + hint，结论写日志', async () => {
+    it('已启用 server：等就绪 → 组 map + 单行 hint；全就绪不写日志（业界同款静默）', async () => {
         const {coord, added} = makeCoord({
             cliRunner: {getActiveEngineId: () => 'claude'},
             mcpService: {
@@ -301,8 +301,12 @@ describe('AgentCoordinator MCP 上下文（prepareMcpContext）', () => {
         }).prepareMcpContext('e1');
         expect(ctx.map).toBeTruthy();
         expect(Object.keys(ctx.map!)).toEqual(['ones-api']); // 禁用的 server 不进 map
-        expect(ctx.hint).toContain('ones-api（7 个工具）');
-        expect(added.some(a => a.line.includes('🔌 MCP 已就绪：ones-api(7)'))).toBe(true);
+        // hint 精简为单行（不逐 server 列清单），但保留 server 数量与取向引导
+        expect(ctx.hint).toContain('1 个 MCP server');
+        expect(ctx.hint).toContain('优先使用这些工具');
+        expect(ctx.hint).not.toContain('个工具）');
+        // 就绪是常态：不打日志
+        expect(added.some(a => a.line.includes('MCP 已就绪'))).toBe(false);
     });
 
     it('全部上游失败：返回空上下文并写明确日志', async () => {
