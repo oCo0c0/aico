@@ -93,6 +93,16 @@ export class McpGateway {
 
     constructor(registry?: MCPRegistryService) {
         this.registry = registry ?? new MCPRegistryService();
+        // 订阅注册中心变更：用户改密码/环境变量后立即丢弃旧凭据的上游连接，
+        // 下次调用用新配置重新 spawn（否则 401 类业务层错误永远复用旧连接，直到重启应用）
+        // registry 为测试 stub 时无此方法，可选调用兼容
+        this.registry.onConfigChanged?.((name) => {
+            if (name === null) {
+                void this.refresh();
+            } else {
+                void this.dropUpstream(name);
+            }
+        });
     }
 
     // === 上游连接管理 ===

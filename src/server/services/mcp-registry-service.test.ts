@@ -195,5 +195,48 @@ describe('MCPRegistryService', () => {
             expect(stats.imported).toBe(0);
             expect(service.list()).toEqual([]);
         });
+
+        it('实际导入时触发全量变更通知（name=null）', () => {
+            fs.writeFileSync(codexConfigFile, [
+                '[mcp_servers.test-provider]',
+                'command = "node"',
+                'args = ["server.js"]',
+                '',
+            ].join('\n'));
+            const events: Array<string | null> = [];
+            service.onConfigChanged((name) => events.push(name));
+            service.importFromProviders();
+            expect(events).toContain(null);
+        });
+    });
+
+    describe('onConfigChanged（变更通知，网关凭据热更新依据）', () => {
+        it('add/update/delete 各触发一次携带 name 的通知', () => {
+            const events: Array<string | null> = [];
+            service.onConfigChanged((name) => events.push(name));
+
+            service.add({name: 'ones-api', command: 'node', args: ['ones.js'], env: {ONES_PASSWORD: 'old'}});
+            service.update('ones-api', {env: {ONES_PASSWORD: 'new'}});
+            expect(service.delete('ones-api')).toBe(true);
+
+            expect(events).toEqual(['ones-api', 'ones-api', 'ones-api']);
+        });
+
+        it('多个监听器都收到通知；删除不存在的服务器不触发', () => {
+            const a: Array<string | null> = [];
+            const b: Array<string | null> = [];
+            service.onConfigChanged((name) => a.push(name));
+            service.onConfigChanged((name) => b.push(name));
+
+            service.add({name: 'x', command: 'node'});
+            expect(service.delete('not-exist')).toBe(false);
+
+            expect(a).toEqual(['x']);
+            expect(b).toEqual(['x']);
+        });
+
+        it('未注册监听器时变更不报错', () => {
+            expect(() => service.add({name: 'y', command: 'node'})).not.toThrow();
+        });
     });
 });

@@ -67,6 +67,8 @@ export class MCPRegistryService {
     private claudeSettingsFile: string;
     private codexConfigFile: string;
     private piSettingsFile: string;
+    /** 配置变更监听器（name=null 表示全量变更如导入；网关据此丢弃旧凭据的上游连接） */
+    private changeListeners: Array<(name: string | null) => void> = [];
 
     constructor(options?: MCPRegistryOptions) {
         this.registryFile = options?.registryFile ?? MCP_REGISTRY_FILE;
@@ -90,6 +92,25 @@ export class MCPRegistryService {
      */
     get(name: string): MCPServerConfig | undefined {
         return this.load().find(s => s.name === name);
+    }
+
+    /**
+     * 订阅配置变更（供 MCP 网关丢弃旧凭据的上游连接，使新密码/环境变量立即生效）。
+     * @param cb - 变更回调；name=变更的服务器名，null=全量变更（如批量导入）
+     */
+    onConfigChanged(cb: (name: string | null) => void): void {
+        this.changeListeners.push(cb);
+    }
+
+    /** 触发变更通知（监听器异常不阻断保存主流程） */
+    private notifyChange(name: string | null): void {
+        for (const cb of this.changeListeners) {
+            try {
+                cb(name);
+            } catch {
+                // 监听器失败不影响配置已保存的事实
+            }
+        }
     }
 
     /**
@@ -120,6 +141,7 @@ export class MCPRegistryService {
             ...(typeof config.cwd === 'string' && config.cwd.trim() ? {cwd: config.cwd} : {}),
         });
         this.save(list);
+        this.notifyChange(config.name);
         return list[list.length - 1];
     }
 
@@ -151,6 +173,7 @@ export class MCPRegistryService {
         };
         list[idx] = updated;
         this.save(list);
+        this.notifyChange(name);
         return updated;
     }
 
@@ -162,6 +185,7 @@ export class MCPRegistryService {
         const next = list.filter(s => s.name !== name);
         if (next.length === list.length) return false;
         this.save(next);
+        this.notifyChange(name);
         return true;
     }
 
@@ -232,7 +256,10 @@ export class MCPRegistryService {
             }
         }
 
-        if (imported > 0) this.save(list);
+        if (imported > 0) {
+            this.save(list);
+            this.notifyChange(null); // 全量导入：网关 drop 全部上游重连
+        }
         return {imported, sources};
     }
 

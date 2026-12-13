@@ -410,3 +410,55 @@ describe('McpGateway MCP 协议面（/api/mcp）', () => {
         }
     });
 });
+
+describe('McpGateway 配置变更感知（凭据热更新）', () => {
+    it('构造时向注册中心订阅 onConfigChanged，name 变更丢弃对应上游连接', async () => {
+        // stub：捕获注册的回调 + 可控的 list 返回
+        let changeCb: ((name: string | null) => void) | null = null;
+        const registryStub = {
+            list: () => [{name: 'ones-api', type: 'node', command: 'node', args: [], env: {}, enabled: true}],
+            onConfigChanged: (cb: (name: string | null) => void) => {
+                changeCb = cb;
+            },
+        } as unknown as MCPRegistryService;
+
+        const gateway = new McpGateway(registryStub);
+        expect(changeCb).toBeTypeOf('function');
+
+        // 手动塞入一个假连接，模拟 ones-api 已用旧密码建立连接
+        (gateway as unknown as {upstreams: Map<string, unknown>}).upstreams.set('ones-api', {fake: true});
+
+        // 模拟用户改密码 → registry 触发 name 级通知
+        (changeCb as unknown as (name: string) => void)('ones-api');
+        // dropUpstream 是异步的，等微任务清空
+        await new Promise((r) => setTimeout(r, 20));
+
+        expect((gateway as unknown as {upstreams: Map<string, unknown>}).upstreams.has('ones-api')).toBe(false);
+        await gateway.dispose();
+    });
+
+    it('全量变更（null）丢弃全部上游连接', async () => {
+        let changeCb: ((name: string | null) => void) | null = null;
+        const registryStub = {
+            list: () => [],
+            onConfigChanged: (cb: (name: string | null) => void) => {
+                changeCb = cb;
+            },
+        } as unknown as MCPRegistryService;
+
+        const gateway = new McpGateway(registryStub);
+        const map = (gateway as unknown as {upstreams: Map<string, unknown>}).upstreams;
+        map.set('a', {fake: true});
+        map.set('b', {fake: true});
+
+        (changeCb as unknown as (name: string | null) => void)(null);
+        await new Promise((r) => setTimeout(r, 20));
+
+        expect(map.size).toBe(0);
+        await gateway.dispose();
+    });
+
+    it('registry 无 onConfigChanged 方法（旧 stub）时构造不报错', () => {
+        expect(() => new McpGateway(emptyRegistry())).not.toThrow();
+    });
+});
