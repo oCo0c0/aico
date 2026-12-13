@@ -15,6 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import {CommandRegistryService, renderCommandTemplate, type ExternalSkill} from './command-registry-service.js';
 import {getAllProviders} from './cli-providers/index.js';
+import {SkillsService} from './skills-service.js';
 import {extractDescription} from '../utils/markdown-utils.js';
 
 /** 仓库内置技能目录（项目 skills/ → 编译后 dist/skills/） */
@@ -80,7 +81,15 @@ export async function collectExternalSkills(): Promise<ExternalSkill[]> {
         } catch { /* 单个 provider 失败不影响其它 */ }
     }
 
-    return out;
+    // 禁用过滤（~/.aico/skills-disabled.json）：禁用的技能不进渐进披露目录、不参与手势注入
+    try {
+        const disabledNames = new Set(
+            new SkillsService().list().filter((s) => s.enabled === false).map((s) => s.name),
+        );
+        return out.filter((s) => !disabledNames.has(s.name));
+    } catch {
+        return out;
+    }
 }
 
 /** 把技能正文渲染为注入块（形态对齐 DSH 的 renderSkillContent） */

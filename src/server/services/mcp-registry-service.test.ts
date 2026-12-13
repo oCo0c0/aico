@@ -135,6 +135,49 @@ describe('MCPRegistryService', () => {
             fs.writeFileSync(registryFile, '{not valid json', 'utf-8');
             expect(service.list()).toEqual([]);
         });
+
+        it('支持 http 型条目（远程 MCP：url + 可选 headers）', () => {
+            fs.writeFileSync(registryFile, JSON.stringify({
+                mcpServers: {
+                    'remote-notion': {
+                        type: 'http',
+                        url: 'https://mcp.notion.com/mcp',
+                        headers: {Authorization: 'Bearer test-token'},
+                    },
+                },
+            }), 'utf-8');
+
+            const rec = service.get('remote-notion')!;
+            expect(rec).toBeDefined();
+            expect(rec.url).toBe('https://mcp.notion.com/mcp');
+            expect(rec.type).toBe('http');
+            expect(rec.headers).toEqual({Authorization: 'Bearer test-token'});
+            expect(rec.enabled).toBe(true);
+        });
+
+        it('http 型 add/update/delete（command 非必填，url 必填且须 http/https）', () => {
+            service.add({name: 'remote-x', command: '', args: [], env: {}, type: 'http', url: 'https://x.com/mcp'});
+            expect(service.get('remote-x')?.url).toBe('https://x.com/mcp');
+
+            // 非 http/https 协议拒绝（SSRF 防护：file:/ftp: 等一律不接）
+            expect(() => service.add({name: 'bad', command: '', args: [], env: {}, type: 'http', url: 'file:///etc/passwd'})).toThrow(/http/);
+            expect(() => service.add({name: 'bad2', command: '', args: [], env: {}, type: 'http', url: 'ftp://x'})).toThrow(/http/);
+
+            service.update('remote-x', {headers: {Authorization: 'Bearer new'}});
+            expect(service.get('remote-x')?.headers).toEqual({Authorization: 'Bearer new'});
+            expect(service.delete('remote-x')).toBe(true);
+        });
+
+        it('http 型条目 round-trip 保存后保留 url/headers/type', () => {
+            service.add({name: 'remote-y', command: '', args: [], env: {}, type: 'sse', url: 'https://y.com/sse', headers: {'X-Key': 'k1'}});
+            const onDisk = JSON.parse(fs.readFileSync(registryFile, 'utf-8')) as {
+                mcpServers: Record<string, {type?: string; url?: string; headers?: Record<string, string>}>;
+            };
+            expect(onDisk.mcpServers['remote-y']).toMatchObject({type: 'sse', url: 'https://y.com/sse', headers: {'X-Key': 'k1'}});
+            // 重新 load 不丢
+            expect(service.get('remote-y')?.url).toBe('https://y.com/sse');
+            expect(service.get('remote-y')?.type).toBe('sse');
+        });
     });
 
     describe('importFromProviders', () => {
@@ -211,6 +254,13 @@ describe('MCPRegistryService', () => {
     });
 
     describe('onConfigChanged（变更通知，网关凭据热更新依据）', () => {
+        it('http 型 testConnection：fetch 探测 URL 可达性（非 spawn）', async () => {
+            service.add({name: 'remote-t', command: '', args: [], env: {}, type: 'http', url: 'https://example.invalid-endpoint.test/mcp'});
+            // 不可达域名 → error 状态（不抛出）；fetch 由底层快速失败
+            const result = await service.testConnection('remote-t', 3000);
+            expect(result.status).toBe('error');
+            expect(result.message).not.toContain('spawn');
+        });
         it('add/update/delete 各触发一次携带 name 的通知', () => {
             const events: Array<string | null> = [];
             service.onConfigChanged((name) => events.push(name));

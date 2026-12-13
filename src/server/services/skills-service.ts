@@ -10,6 +10,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import {APP_DATA_DIR} from '../utils/constants.js';
 import {extractDescription} from '../utils/markdown-utils.js';
 import {findSkillMdFile as _findSkillMdFile} from '../utils/skill-utils.js';
 import {isolatedPath} from './cli-isolation.js';
@@ -55,15 +56,19 @@ export class SkillsService {
     private commandsDir: string;
     /** 技能目录路径 */
     private skillsDir: string;
+    /** 禁用清单文件（JSON 数组 of 技能名；独立于技能文件，避免污染 SKILL.md） */
+    private disabledFile: string;
 
     /**
      * 构造函数
      * @param commandsDir - 可选的自定义命令目录，默认隔离目录下的 commands/
      * @param skillsDir - 可选的自定义技能目录，默认隔离目录下的 skills/
+     * @param disabledFile - 可选的禁用清单文件，默认 ~/.aico/skills-disabled.json
      */
-    constructor(commandsDir?: string, skillsDir?: string) {
+    constructor(commandsDir?: string, skillsDir?: string, disabledFile?: string) {
         this.commandsDir = commandsDir ?? isolatedPath('claude', 'commands');
         this.skillsDir = skillsDir ?? isolatedPath('claude', 'skills');
+        this.disabledFile = disabledFile ?? path.join(APP_DATA_DIR, 'skills-disabled.json');
     }
 
     /**
@@ -158,6 +163,8 @@ export class SkillsService {
      * @returns 合并后的技能列表
      */
     list(): Skill[] {
+        // 禁用清单（独立 JSON）：命中的技能 enabled=false
+        const disabled = this.readDisabled();
         const skills: Skill[] = [];
 
         // 扫描 commands/ 目录中的 .md 文件
@@ -172,7 +179,7 @@ export class SkillsService {
                             skills.push({
                                 name: this.fileNameToSkillName(entry.name),
                                 description: extractDescription(content),
-                                enabled: true,
+                                enabled: !disabled.has(this.fileNameToSkillName(entry.name)),
                                 filePath,
                                 isAutoDerived: entry.name.startsWith('auto-derived-'),
                             });
@@ -201,7 +208,7 @@ export class SkillsService {
                                 skills.push({
                                     name: entry.name,
                                     description: extractDescription(content),
-                                    enabled: true,
+                                    enabled: !disabled.has(entry.name),
                                     filePath: mdFile,
                                 });
                             } catch {
@@ -216,7 +223,7 @@ export class SkillsService {
                             skills.push({
                                 name: this.fileNameToSkillName(entry.name),
                                 description: extractDescription(content),
-                                enabled: true,
+                                enabled: !disabled.has(this.fileNameToSkillName(entry.name)),
                                 filePath,
                                 isAutoDerived: entry.name.startsWith('auto-derived-'),
                             });
@@ -231,6 +238,43 @@ export class SkillsService {
         }
 
         return skills;
+    }
+
+    // === 启用/禁用 ===
+
+    /** 读取禁用清单（文件损坏/缺失按空处理） */
+    private readDisabled(): Set<string> {
+        try {
+            if (!fs.existsSync(this.disabledFile)) return new Set();
+            const parsed = JSON.parse(fs.readFileSync(this.disabledFile, 'utf-8')) as unknown;
+            return Array.isArray(parsed) ? new Set(parsed.filter((n): n is string => typeof n === 'string')) : new Set();
+        } catch {
+            return new Set();
+        }
+    }
+
+    /** 写禁用清单 */
+    private writeDisabled(names: Set<string>): void {
+        fs.mkdirSync(path.dirname(this.disabledFile), {recursive: true});
+        fs.writeFileSync(this.disabledFile, JSON.stringify(Array.from(names), null, 2), 'utf-8');
+    }
+
+    /**
+     * 设置技能启用/禁用（禁用的技能不进渐进披露目录、不参与手势注入、扫描结果标 enabled=false）
+     * @throws 技能不存在时抛出
+     */
+    setEnabled(name: string, enabled: boolean): void {
+        const exists = this.list().some((s) => s.name === name);
+        if (!exists) {
+            throw new Error('Skill "' + name + '" not found');
+        }
+        const disabled = this.readDisabled();
+        if (enabled) {
+            disabled.delete(name);
+        } else {
+            disabled.add(name);
+        }
+        this.writeDisabled(disabled);
     }
 
     /** 委托到 skill-utils.findSkillMdFile */
@@ -255,7 +299,7 @@ export class SkillsService {
                 return {
                     name,
                     description: extractDescription(content),
-                    enabled: true,
+                    enabled: !this.readDisabled().has(name),
                     filePath: commandFile,
                     content,
                 };
@@ -276,7 +320,7 @@ export class SkillsService {
                         return {
                             name,
                             description: extractDescription(content),
-                            enabled: true,
+                            enabled: !this.readDisabled().has(name),
                             filePath: mdFile,
                             content,
                         };
@@ -295,7 +339,7 @@ export class SkillsService {
                 return {
                     name,
                     description: extractDescription(content),
-                    enabled: true,
+                    enabled: !this.readDisabled().has(name),
                     filePath: skillFile,
                     content,
                 };
@@ -343,7 +387,7 @@ export class SkillsService {
         return {
             name: sanitizedName,
             description: extractDescription(content),
-            enabled: true,
+            enabled: true, // 新建即启用
             filePath,
             content,
         };
@@ -394,7 +438,7 @@ export class SkillsService {
         return {
             name: sanitizedName,
             description: extractDescription(content),
-            enabled: true,
+            enabled: true, // 新建即启用
             filePath,
             content,
         };

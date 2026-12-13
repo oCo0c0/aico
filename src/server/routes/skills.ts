@@ -174,5 +174,25 @@ export function createSkillsRoutes(
         }
     });
 
+    /**
+     * PUT /api/skills/:name/enabled
+     * @description 启用/禁用技能（禁用的不进渐进披露目录、不参与手势注入）
+     */
+    router.put('/:name/enabled', (req, res) => {
+        try {
+            const enabled = req.body?.enabled;
+            if (typeof enabled !== 'boolean') {
+                res.status(400).json({code: 'VALIDATION_ERROR', message: 'enabled must be a boolean'});
+                return;
+            }
+            skillsService.setEnabled(req.params.name, enabled);
+            res.json({success: true, enabled});
+        } catch (err) {
+            const msg = getErrorMessage(err);
+            const status = /not found/i.test(msg) ? 404 : 500;
+            res.status(status).json({code: 'SKILLS_ERROR', message: msg});
+        }
+    });
+
     return router;
 }

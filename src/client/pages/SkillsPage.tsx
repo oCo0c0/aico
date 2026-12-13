@@ -121,6 +121,21 @@ export default function SkillsPage() {
         }
     }, []);
 
+    /** 切换技能启用/禁用（PUT /skills/:name/enabled） */
+    const [toggling, setToggling] = useState<string | null>(null);
+    const toggleEnabled = useCallback(async (name: string, currentEnabled: boolean) => {
+        setToggling(name);
+        setError(null);
+        try {
+            await apiPut(`/skills/${encodeURIComponent(name)}/enabled`, {enabled: !currentEnabled});
+            await fetchSkills();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to toggle skill');
+        } finally {
+            setToggling(null);
+        }
+    }, [fetchSkills]);
+
     /**
      * 选中并加载某个技能的详细信息
      * 同时退出创建模式，重置编辑状态
@@ -277,7 +292,12 @@ export default function SkillsPage() {
                             >
                                 <div className="flex-1 min-w-0">
                                     <div className="flex items-center gap-1.5 flex-wrap">
-                                        <p className="text-sm font-medium truncate">{skill.name}</p>
+                                        <p className={cn('text-sm font-medium truncate', skill.enabled === false && 'opacity-50 line-through')}>{skill.name}</p>
+                                        {skill.enabled === false && (
+                                            <span className="text-[10px] px-1 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
+                                                {t('skills.disabledBadge')}
+                                            </span>
+                                        )}
                                         <span
                                             className={cn(
                                                 'text-[10px] px-1 py-0.5 rounded shrink-0',
@@ -294,6 +314,26 @@ export default function SkillsPage() {
                                     </div>
                                     <p className="text-xs text-muted-foreground truncate">{skill.description}</p>
                                 </div>
+                                {/* 启用/禁用开关：禁用的技能不进模型目录、不参与手势注入 */}
+                                <button
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        void toggleEnabled(skill.name, skill.enabled !== false);
+                                    }}
+                                    disabled={toggling === skill.name}
+                                    title={skill.enabled !== false ? t('skills.disableTip') : t('skills.enableTip')}
+                                    className={cn(
+                                        'relative h-5 w-9 shrink-0 rounded-full transition-colors',
+                                        skill.enabled !== false ? 'bg-primary' : 'bg-muted-foreground/30',
+                                    )}
+                                >
+                                    <span
+                                        className={cn(
+                                            'absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all',
+                                            skill.enabled !== false ? 'left-[18px]' : 'left-0.5',
+                                        )}
+                                    />
+                                </button>
                                 {/* 删除按钮：内置/插件不可删（破坏插件），其余可删 */}
                                 {skill.source !== 'builtin' && skill.source !== 'plugin' && (
                                     <button

@@ -559,7 +559,13 @@
     "emptyState": "选择服务器编辑或添加新服务器",
     "failedFetch": "获取 MCP 服务器失败",
     "failedSave": "保存失败",
-    "failedDelete": "删除失败"
+    "failedDelete": "删除失败",
+    "urlRequired": "http/sse 型必须填写端点 URL",
+    "url": "端点 URL",
+    "headers": "请求头（每行 KEY=VALUE）",
+    "disabledBadge": "已禁用",
+    "disableTip": "禁用该技能（不进模型目录）",
+    "enableTip": "启用该技能"
   },
   "mineru": {
     "fileUpload": "文件上传",

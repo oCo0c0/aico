@@ -557,7 +557,13 @@
     "emptyState": "Select a server to edit or add a new one",
     "failedFetch": "Failed to fetch MCP servers",
     "failedSave": "Failed to save",
-    "failedDelete": "Failed to delete"
+    "failedDelete": "Failed to delete",
+    "urlRequired": "Endpoint URL is required for http/sse servers",
+    "url": "Endpoint URL",
+    "headers": "Headers (KEY=VALUE per line)",
+    "disabledBadge": "Disabled",
+    "disableTip": "Disable this skill (excluded from model catalog)",
+    "enableTip": "Enable this skill"
   },
   "mineru": {
     "fileUpload": "File Upload",

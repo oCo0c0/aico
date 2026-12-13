@@ -21,11 +21,17 @@ import type {MCPServerConfig} from './mcp-config-service.js';
 const SHELL_METACHARACTERS = /[;|&$()<>`"']/;
 
 /**
- * 注册中心条目：在 MCPServerConfig 基础上增加来源标记
+ * 注册中心条目：在 MCPServerConfig 基础上增加来源标记与远程型字段
+ *
+ * transport 判别：url 存在 = 远程型（http/sse）；否则 stdio（command spawn）。
  */
 export interface RegistryServerConfig extends MCPServerConfig {
     /** 来源：claude / codex / pi / manual（用户手动添加） */
     source?: string;
+    /** 远程型：MCP 端点 URL（存在即视为 http/sse 型，不 spawn 进程） */
+    url?: string;
+    /** 远程型：请求头（如 Authorization Bearer token） */
+    headers?: Record<string, string>;
 }
 
 /** 注册中心文件内部结构（旧格式；仅向后兼容读取，保存一律写标准 mcpServers 格式） */
@@ -121,7 +127,12 @@ export class MCPRegistryService {
         if (!config.name || config.name.trim() === '') {
             throw new Error('MCP Server name is required');
         }
-        validateMcpCommand(config.command);
+        const isRemote = isRemoteConfig(config);
+        if (isRemote) {
+            validateRemoteUrl(config.url);
+        } else {
+            validateMcpCommand(config.command);
+        }
         const args = validateMcpArgs(config.args);
         const env = validateMcpEnv(config.env);
 
@@ -137,6 +148,9 @@ export class MCPRegistryService {
             env,
             enabled: config.enabled ?? true,
             source: config.source ?? 'manual',
+            ...(isRemote
+                ? {url: config.url!, ...(config.headers && Object.keys(config.headers).length > 0 ? {headers: validateMcpEnv(config.headers)} : {})}
+                : {}),
             // 可选工作目录（部分 server 按 cwd 推断项目位置），空值不落盘
             ...(typeof config.cwd === 'string' && config.cwd.trim() ? {cwd: config.cwd} : {}),
         });
@@ -156,8 +170,12 @@ export class MCPRegistryService {
             throw new Error(`MCP Server "${name}" not found`);
         }
         const existing = list[idx];
+        const merged = {...existing, ...config, name};
+        const isRemote = isRemoteConfig(merged);
         const updatedCommand = config.command ?? existing.command;
-        validateMcpCommand(updatedCommand);
+        if (!isRemote) {
+            validateMcpCommand(updatedCommand);
+        }
         const args = validateMcpArgs(config.args ?? existing.args);
         const env = validateMcpEnv(config.env ?? existing.env);
 
@@ -170,6 +188,14 @@ export class MCPRegistryService {
             env,
             type: config.type ?? existing.type ?? inferServerType(updatedCommand),
             enabled: config.enabled ?? existing.enabled ?? true,
+            ...(isRemote
+                ? {
+                    url: merged.url!,
+                    ...(merged.headers && Object.keys(merged.headers).length > 0
+                        ? {headers: validateMcpEnv(merged.headers)}
+                        : {}),
+                }
+                : {}),
         };
         list[idx] = updated;
         this.save(list);
@@ -190,7 +216,7 @@ export class MCPRegistryService {
     }
 
     /**
-     * 测试 MCP 服务器连接（实际启动进程验证可用性）
+     * 测试 MCP 服务器连接（stdio：启动进程验证存活；http/sse：fetch 探测端点可达）
      */
     testConnection(name: string, timeoutMs: number = 5000): Promise<{
         status: 'connected' | 'error';
@@ -199,6 +225,9 @@ export class MCPRegistryService {
         const config = this.get(name);
         if (!config) {
             return Promise.resolve({status: 'error', message: `MCP Server "${name}" not found`});
+        }
+        if (config.url) {
+            return testRemoteEndpoint(config, timeoutMs);
         }
         return testServerSpawn(config, timeoutMs);
     }
@@ -282,8 +311,26 @@ export class MCPRegistryService {
                 && (raw as {mcpServers?: unknown}).mcpServers !== null) {
                 const out: RegistryServerConfig[] = [];
                 for (const [name, cfg] of Object.entries((raw as {mcpServers: Record<string, Record<string, unknown>>}).mcpServers)) {
+                    // 远程型：url 存在即 http/sse（不 spawn 进程，网关用 HTTP transport 连接）
+                    const url = typeof cfg?.url === 'string' && cfg.url.trim() !== '' ? cfg.url.trim() : undefined;
+                    if (url) {
+                        out.push({
+                            name,
+                            type: typeof cfg?.type === 'string' && (cfg.type === 'http' || cfg.type === 'sse') ? cfg.type : 'http',
+                            command: '', // 远程型无进程命令
+                            args: [],
+                            env: validateMcpEnv(cfg.env ?? {}),
+                            enabled: cfg.disabled !== true,
+                            source: typeof cfg.source === 'string' && cfg.source !== '' ? cfg.source : 'manual',
+                            url,
+                            ...(cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers)
+                                ? {headers: validateMcpEnv(cfg.headers)}
+                                : {}),
+                        });
+                        continue;
+                    }
                     const command = typeof cfg?.command === 'string' ? cfg.command : '';
-                    if (command.trim() === '') continue; // 本注册中心只管 stdio 型；http 型条目跳过
+                    if (command.trim() === '') continue; // 既无 url 也无 command 的条目跳过
                     out.push({
                         name,
                         type: inferServerType(command),
@@ -321,6 +368,15 @@ export class MCPRegistryService {
         fs.mkdirSync(path.dirname(this.registryFile), {recursive: true});
         const mcpServers: Record<string, Record<string, unknown>> = {};
         for (const s of servers) {
+            // 远程型（url）：标准 http/sse 方言 {type, url, headers?}
+            if (s.url) {
+                const remote: Record<string, unknown> = {type: s.type === 'sse' ? 'sse' : 'http', url: s.url};
+                if (s.headers && Object.keys(s.headers).length > 0) remote.headers = s.headers;
+                if (s.enabled === false) remote.disabled = true;
+                if (s.source && s.source !== 'manual') remote.source = s.source;
+                mcpServers[s.name] = remote;
+                continue;
+            }
             const entry: Record<string, unknown> = {
                 type: 'stdio',
                 command: s.command,
@@ -453,6 +509,26 @@ function validateMcpCommand(command: string): void {
     }
     if (SHELL_METACHARACTERS.test(command)) {
         throw new Error('MCP Server command contains invalid characters');
+    }
+}
+
+/** 判定是否远程型配置（url 存在即远程，不再 spawn 进程） */
+function isRemoteConfig(config: Partial<RegistryServerConfig>): boolean {
+    return typeof config.url === 'string' && config.url.trim() !== '';
+}
+
+/** 校验远程 URL：仅允许 http/https（SSRF 防护：file:/ftp:/其它协议一律不接） */
+function validateRemoteUrl(url: string | undefined): void {
+    if (!url || url.trim() === '') {
+        throw new Error('MCP Server url is required for remote (http/sse) servers');
+    }
+    try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            throw new Error('invalid protocol');
+        }
+    } catch {
+        throw new Error(`MCP Server url must be a valid http/https URL: ${url}`);
     }
 }
 
@@ -597,5 +673,78 @@ function testServerSpawn(config: MCPServerConfig, timeoutMs: number): Promise<{
         } catch (err) {
             resolve({status: 'error', message: `Failed to spawn process: ${getErrorMessage(err)}`});
         }
+    });
+}
+
+/**
+ * 远程型（http/sse）探测：MCP 协议 initialize 握手（POST JSON-RPC）。
+ * 握手成功（2xx 且响应含 serverInfo）= connected；4xx/5xx/网络失败 = error（带状态码）。
+ * 401/403 单独提示凭据问题，与用户可见的错误语义对齐。
+ */
+function testRemoteEndpoint(config: MCPServerConfig, timeoutMs: number): Promise<{
+    status: 'connected' | 'error';
+    message: string;
+}> {
+    return new Promise((resolve) => {
+        try {
+            validateRemoteUrl(config.url);
+        } catch (err) {
+            resolve({status: 'error', message: getErrorMessage(err)});
+            return;
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            ...(config.headers ?? {}),
+        };
+        fetch(config.url!, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'initialize',
+                params: {
+                    protocolVersion: '2025-03-26',
+                    capabilities: {},
+                    clientInfo: {name: 'adw-platform-gateway', version: '1.0.0'},
+                },
+            }),
+            signal: controller.signal,
+        })
+            .then(async (resp) => {
+                clearTimeout(timer);
+                if (resp.status === 401 || resp.status === 403) {
+                    resolve({status: 'error', message: `认证失败（HTTP ${resp.status}）：检查 Authorization 头/凭据`});
+                    return;
+                }
+                if (!resp.ok) {
+                    resolve({status: 'error', message: `端点返回 HTTP ${resp.status}`});
+                    return;
+                }
+                // 2xx：尝试读 body 确认 JSON-RPC 形态（text/event-stream 也可能直接返回 initialize 结果）
+                try {
+                    const text = await resp.text();
+                    const jsonLine = text.split('\n').find((l) => l.startsWith('{'));
+                    const data = jsonLine ? (JSON.parse(jsonLine) as {result?: {serverInfo?: unknown}}) : (JSON.parse(text) as {result?: {serverInfo?: unknown}});
+                    if (data?.result?.serverInfo) {
+                        const info = data.result.serverInfo as {name?: string; version?: string};
+                        resolve({status: 'connected', message: `握手成功：${info.name ?? 'MCP server'}${info.version ? ` v${info.version}` : ''}`});
+                        return;
+                    }
+                    resolve({status: 'connected', message: '端点可达（HTTP 2xx）'});
+                } catch {
+                    resolve({status: 'connected', message: '端点可达（HTTP 2xx）'});
+                }
+            })
+            .catch((err: unknown) => {
+                clearTimeout(timer);
+                const msg = err instanceof Error && err.name === 'AbortError'
+                    ? `连接超时（${Math.round(timeoutMs / 1000)}s）`
+                    : `无法访问端点：${getErrorMessage(err)}`;
+                resolve({status: 'error', message: msg});
+            });
     });
 }

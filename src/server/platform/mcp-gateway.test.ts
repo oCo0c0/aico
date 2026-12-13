@@ -8,6 +8,8 @@ import express from 'express';
 import type {Server} from 'http';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {SSEClientTransport} from '@modelcontextprotocol/sdk/client/sse.js';
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {McpGateway, PLATFORM_MCP_SERVER_NAME, normalizeWindowsCommand} from './mcp-gateway.js';
 import {getPlatformToolRegistry} from './tool-registry.js';
 import type {PlatformToolDefinition} from './types.js';
@@ -461,4 +463,50 @@ describe('McpGateway 配置变更感知（凭据热更新）', () => {
     it('registry 无 onConfigChanged 方法（旧 stub）时构造不报错', () => {
         expect(() => new McpGateway(emptyRegistry())).not.toThrow();
     });
+
+    it('http 型上游：createTransport 返回 StreamableHTTP transport 且 headers 透传', () => {
+        const registryStub = {
+            list: () => [{
+                name: 'remote-notion', type: 'http', command: '', args: [], env: {}, enabled: true,
+                url: 'https://mcp.example.com/mcp', headers: {Authorization: 'Bearer tok'},
+            }],
+        } as unknown as MCPRegistryService;
+
+        const gw = new McpGateway(registryStub);
+        const config = (registryStub.list as () => Array<{url?: string; headers?: Record<string, string>; command: string}>)()[0];
+        const transport = (gw as unknown as {createTransport: (c: unknown) => unknown}).createTransport(config);
+        expect(transport).toBeInstanceOf(StreamableHTTPClientTransport);
+        // SDK 把 URL 存在私有字段 _url（实例无公开 url 属性）
+        expect((transport as unknown as {_url: URL})._url.toString()).toBe('https://mcp.example.com/mcp');
+        // SDK 把 requestInit 存在私有字段（测试断言内部字段验证 headers 透传）
+        const requestInit = (transport as unknown as {_requestInit?: {headers?: Record<string, string>}})._requestInit;
+        expect(requestInit?.headers?.Authorization).toBe('Bearer tok');
+    });
+
+    it('sse 型上游：createTransport 返回 SSE transport', () => {
+        const registryStub = {
+            list: () => [{
+                name: 'remote-sse', type: 'sse', command: '', args: [], env: {}, enabled: true,
+                url: 'https://sse.example.com/events',
+            }],
+        } as unknown as MCPRegistryService;
+
+        const gw = new McpGateway(registryStub);
+        const config = (registryStub.list as () => Array<{url?: string; command: string}>)()[0];
+        const transport = (gw as unknown as {createTransport: (c: unknown) => unknown}).createTransport(config);
+        expect(transport).toBeInstanceOf(SSEClientTransport);
+    });
+
+    it('stdio 型上游：createTransport 返回 Stdio transport（现状不变）', () => {
+        const registryStub = {
+            list: () => [{name: 'local', type: 'node', command: 'node', args: ['s.js'], env: {}, enabled: true}],
+        } as unknown as MCPRegistryService;
+
+        const gw = new McpGateway(registryStub);
+        const config = (registryStub.list as () => Array<{command: string; args: string[]}>)()[0];
+        const transport = (gw as unknown as {createTransport: (c: unknown) => unknown}).createTransport(config);
+        expect(transport).toBeInstanceOf(StdioClientTransport);
+    });
+
+
 });

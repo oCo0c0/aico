@@ -53,6 +53,10 @@ interface MCPServerConfig {
     args: string[];
     /** 环境变量键值对 */
     env: Record<string, string>;
+    /** 远程型（http/sse）端点 URL；存在即视为远程型 */
+    url?: string;
+    /** 远程型：请求头 */
+    headers?: Record<string, string>;
     /** 是否启用该服务器 */
     enabled: boolean;
     /** 连接状态（可选）：已连接、已断开、连接错误 */
@@ -91,11 +95,13 @@ export default function MCPPage() {
 
     // 表单字段状态
     const [formName, setFormName] = useState('');
-    const [formType, setFormType] = useState('stdio'); // 默认传输类型为 stdio
+    const [formType, setFormType] = useState('stdio'); // 传输类型：stdio / http / sse
     const [formCommand, setFormCommand] = useState('');
     const [formArgs, setFormArgs] = useState(''); // 空格分隔的参数字符串
     const [formEnv, setFormEnv] = useState(''); // 每行一个 KEY=VALUE 格式的环境变量
     const [formEnabled, setFormEnabled] = useState(true); // 默认启用
+    const [formUrl, setFormUrl] = useState(''); // 远程型：MCP 端点 URL
+    const [formHeaders, setFormHeaders] = useState(''); // 远程型：每行一个 KEY=VALUE 请求头
 
     /**
      * 从后端 API 获取所有 MCP 服务器配置列表
@@ -127,6 +133,8 @@ export default function MCPPage() {
         setFormArgs('');
         setFormEnv('');
         setFormEnabled(true);
+        setFormUrl('');
+        setFormHeaders('');
     };
 
     /**
@@ -137,13 +145,16 @@ export default function MCPPage() {
         setEditing(server);
         setCreating(false);
         setFormName(server.name);
-        setFormType(server.type);
+        setFormType(server.url ? (server.type === 'sse' ? 'sse' : 'http') : server.type);
         setFormCommand(server.command);
         // 将参数数组转换为空格分隔的字符串用于表单展示
         setFormArgs(server.args.join(' '));
         // 将环境变量对象转换为每行一个 KEY=VALUE 的文本格式
         setFormEnv(Object.entries(server.env).map(([k, v]) => `${k}=${v}`).join('\n'));
         setFormEnabled(server.enabled);
+        // 远程型字段
+        setFormUrl(server.url ?? '');
+        setFormHeaders(Object.entries(server.headers ?? {}).map(([k, v]) => `${k}=${v}`).join('\n'));
     };
 
     /** 进入创建模式，清空表单 */
@@ -181,14 +192,24 @@ export default function MCPPage() {
      * 根据当前模式（creating/editing）调用不同的 API 端点
      */
     const handleSave = async () => {
+        // 远程型（http/sse）：url 必填，command/args 不适用
+        const isRemote = formType === 'http' || formType === 'sse';
+        if (isRemote && !formUrl.trim()) {
+            setError(t('mcp.urlRequired'));
+            return;
+        }
         // 构建提交数据：将表单字符串字段转换为后端所需的格式
-        const payload: MCPServerConfig = {
+        const payload: MCPServerConfig & {url?: string; headers?: Record<string, string>} = {
             name: formName.trim(),
             type: formType,
-            command: formCommand.trim(),
-            args: formArgs.trim() ? formArgs.trim().split(/\s+/) : [], // 按空格拆分为参数数组
+            command: isRemote ? '' : formCommand.trim(),
+            args: isRemote ? [] : (formArgs.trim() ? formArgs.trim().split(/\s+/) : []), // 按空格拆分为参数数组
             env: parseEnv(formEnv), // 解析环境变量文本
             enabled: formEnabled,
+            ...(isRemote ? {
+                url: formUrl.trim(),
+                headers: parseEnv(formHeaders),
+            } : {}),
         };
 
         try {
@@ -508,7 +529,7 @@ export default function MCPPage() {
                                         disabled={!!editing} // 编辑模式下名称不可更改
                                     />
                                 </div>
-                                {/* 传输类型选择：stdio 或 sse */}
+                                {/* 传输类型选择：stdio（本地进程）/ http（远程 Streamable HTTP）/ sse（远程事件流） */}
                                 <div>
                                     <label
                                         className="block text-xs font-medium text-muted-foreground mb-1.5">{t('mcp.type')}</label>
@@ -517,11 +538,43 @@ export default function MCPPage() {
                                         onChange={(e) => setFormType(e.target.value)}
                                         className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                                     >
-                                        <option value="stdio">stdio</option>
-                                        <option value="sse">sse</option>
+                                        <option value="stdio">stdio（本地进程）</option>
+                                        <option value="http">http（远程 Streamable HTTP）</option>
+                                        <option value="sse">sse（远程事件流）</option>
                                     </select>
                                 </div>
-                                {/* 启动命令 */}
+                                {/* 远程型：端点 URL（SSRF 防护：仅 http/https） */}
+                                {(formType === 'http' || formType === 'sse') && (
+                                    <div>
+                                        <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                                            {t('mcp.url')}
+                                            <span className="ml-1 font-normal text-muted-foreground/60">(http/https)</span>
+                                        </label>
+                                        <Input
+                                            value={formUrl}
+                                            onChange={(e) => setFormUrl(e.target.value)}
+                                            placeholder="https://mcp.example.com/mcp"
+                                            className="font-mono"
+                                        />
+                                    </div>
+                                )}
+                                {/* 远程型：请求头（Authorization 等认证） */}
+                                {(formType === 'http' || formType === 'sse') && (
+                                    <div>
+                                        <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                                            {t('mcp.headers')}
+                                        </label>
+                                        <textarea
+                                            value={formHeaders}
+                                            onChange={(e) => setFormHeaders(e.target.value)}
+                                            placeholder="Authorization=Bearer your-token"
+                                            rows={2}
+                                            className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none"
+                                        />
+                                    </div>
+                                )}
+                                {/* 启动命令（仅 stdio 型） */}
+                                {formType === 'stdio' && (
                                 <div>
                                     <label
                                         className="block text-xs font-medium text-muted-foreground mb-1.5">{t('mcp.command')}</label>
@@ -531,7 +584,9 @@ export default function MCPPage() {
                                         placeholder={t('mcp.commandPlaceholder')}
                                     />
                                 </div>
-                                {/* 命令参数（空格分隔） */}
+                                )}
+                                {/* 命令参数（空格分隔；仅 stdio 型） */}
+                                {formType === 'stdio' && (
                                 <div>
                                     <label
                                         className="block text-xs font-medium text-muted-foreground mb-1.5">{t('mcp.arguments')}</label>
@@ -541,6 +596,7 @@ export default function MCPPage() {
                                         placeholder={t('mcp.argumentsPlaceholder')}
                                     />
                                 </div>
+                                )}
                                 {/* 环境变量（每行一个 KEY=VALUE） */}
                                 <div>
                                     <label

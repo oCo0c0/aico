@@ -105,6 +105,10 @@ export interface MCPServerConfig {
      * 未配置时网关使用平台数据目录（~/.aico）作为默认值。
      */
     cwd?: string;
+    /** 远程型（http/sse）MCP 端点 URL；存在即视为远程型（不 spawn 进程，网关用 HTTP transport 连接） */
+    url?: string;
+    /** 远程型：请求头（如 Authorization Bearer token；键名疑似凭据时不落日志） */
+    headers?: Record<string, string>;
     /** 服务器连接状态（运行时动态值，非持久化） */
     status?: 'connected' | 'disconnected' | 'error';
 }

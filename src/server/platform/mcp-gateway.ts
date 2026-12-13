@@ -18,6 +18,12 @@ import type {Express} from 'express';
 import {dirname} from 'path';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {SSEClientTransport} from '@modelcontextprotocol/sdk/client/sse.js';
+import type {RegistryServerConfig} from '../services/mcp-registry-service.js';
+
+/** createTransport 的入参形状（RegistryServerConfig 的必要子集，松耦合便于测试） */
+type RegistryServerConfigLike = Pick<RegistryServerConfig, 'command' | 'args' | 'env' | 'type'> & Partial<Pick<RegistryServerConfig, 'url' | 'headers' | 'cwd'>>;
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {CallToolRequestSchema, ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -62,7 +68,7 @@ const UPSTREAM_EXPLICIT_WAIT_TIMEOUT_MS = 90_000;
 /** 单个上游的运行时连接状态 */
 interface UpstreamConnection {
     client: Client;
-    transport: StdioClientTransport;
+    transport: StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport;
     /** listTools 的缓存（连接成功后填充） */
     tools: Array<{name: string; description?: string; inputSchema?: unknown}>;
 }
@@ -152,14 +158,28 @@ export class McpGateway {
     }
 
     /** 实际建立连接并 listTools（connect + listTools 整体限时） */
-    private async connectUpstream(name: string): Promise<UpstreamConnection> {
-        const config = this.enabledServers().find((s) => s.name === name);
-        if (!config) {
-            throw new Error(`MCP server "${name}" is not registered or disabled`);
+    /**
+     * 按 server 配置创建 transport（transport 工厂：stdio spawn / StreamableHTTP / SSE）
+     * @description 远程型（url 存在）不 spawn 进程，网关直接以 HTTP 连接上游 MCP 端点；
+     * headers 透传（Authorization 等认证）。独立方法便于测试分支选择。
+     */
+    private createTransport(config: RegistryServerConfigLike): StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport {
+        // 远程型：http（默认，Streamable HTTP）或 sse（旧版事件流）
+        if (config.url) {
+            const url = new URL(config.url);
+            const requestInit = config.headers && Object.keys(config.headers).length > 0
+                ? {headers: config.headers}
+                : undefined;
+            if (config.type === 'sse') {
+                // EventSourceInit 只认 eventSourceUrl 等字段；headers 经 requestInit 传给底层 fetch
+                return new SSEClientTransport(url, {requestInit});
+            }
+            return new StreamableHTTPClientTransport(url, {requestInit});
         }
 
+        // stdio 型（现状不变）：spawn 进程
         const {command, args} = normalizeWindowsCommand(config.command, config.args ?? []);
-        const transport = new StdioClientTransport({
+        return new StdioClientTransport({
             command,
             args,
             env: {...config.env, ...pickDefaultEnv()},
@@ -169,6 +189,15 @@ export class McpGateway {
             // 工作目录：默认平台数据目录，注册中心可 per-server 覆盖
             cwd: config.cwd?.trim() ? config.cwd : DEFAULT_UPSTREAM_CWD,
         });
+    }
+
+    private async connectUpstream(name: string): Promise<UpstreamConnection> {
+        const config = this.enabledServers().find((s) => s.name === name);
+        if (!config) {
+            throw new Error(`MCP server "${name}" is not registered or disabled`);
+        }
+
+        const transport = this.createTransport(config);
         const client = new Client({name: 'adw-platform-gateway', version: '1.0.0'}, {});
 
         try {
