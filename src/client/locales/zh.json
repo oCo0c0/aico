@@ -182,7 +182,10 @@
     "selectFilePreview": "选择文件预览",
     "selectFilePreviewSub": "点击文件树中的文件查看内容",
     "selectFolder": "选择工作区文件夹",
-    "showFileTree": "显示文件树"
+    "showFileTree": "显示文件树",
+    "untrackedHidden": "（另有 {{count}} 个未跟踪）",
+    "showUntracked": "显示未跟踪文件（??）",
+    "hideUntracked": "隐藏未跟踪文件"
   },
   "plan": {
     "historyTitle": "计划历史",

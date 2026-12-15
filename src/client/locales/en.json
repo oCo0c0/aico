@@ -180,7 +180,10 @@
     "selectFilePreview": "Select a file to preview",
     "selectFilePreviewSub": "Click any file in the tree to view its contents",
     "selectFolder": "Select Workspace Folder",
-    "showFileTree": "Show file tree"
+    "showFileTree": "Show file tree",
+    "untrackedHidden": " (+{{count}} untracked)",
+    "showUntracked": "Show untracked files (??)",
+    "hideUntracked": "Hide untracked files"
   },
   "plan": {
     "historyTitle": "Plan History",

@@ -5,7 +5,7 @@
  * 由原 WorkspacePage 抽取而来，可内嵌到任意页面作为工作区预览侧边栏。
  * 通过 defaultWorkspacePath 可从外部控制选中的工作区（如跟随当前任务的项目空间）。
  */
-import {useState, useEffect, useCallback, useRef} from 'react';
+import {useState, useEffect, useCallback, useRef, useMemo} from 'react';
 import {apiGet, apiPost, apiPut, apiDelete, pickFolder} from '../api';
 import {useAppStore} from '../stores/app-store';
 import {cn} from '../lib/utils';
@@ -624,6 +624,8 @@ export default function WorkspacePanel({
         open: false,
         conflicts: []
     });
+    /** 是否显示未跟踪文件（?? 状态；默认隐藏——未 add 的临时文件/产物是噪音，业界同款） */
+    const [showUntracked, setShowUntracked] = useState(false);
     /** 是否正在加载 Git 状态 */
     const [loadingGit, setLoadingGit] = useState(false);
     /** 是否正在加载 Diff */
@@ -698,6 +700,13 @@ export default function WorkspacePanel({
             setLoadingGit(false);
         }
     }, []);
+
+    // 变更列表过滤：默认隐藏未跟踪（??）文件——未 add 的临时文件/构建产物是噪音；开关可展开
+    const untrackedCount = gitStatus?.changes.filter((c) => c.status === '?').length ?? 0;
+    const visibleChanges = useMemo(() => {
+        if (!gitStatus) return [];
+        return showUntracked ? gitStatus.changes : gitStatus.changes.filter((c) => c.status !== '?');
+    }, [gitStatus, showUntracked]);
 
     // 当选中工作区或切换到 Changes 标签页时自动加载 Git 状态
     useEffect(() => {
@@ -1131,7 +1140,7 @@ export default function WorkspacePanel({
                                                 <GitBranch className="h-6 w-6 opacity-30"/>
                                                 <p className="text-xs text-center">{t('workspace.notGitRepo')}</p>
                                             </div>
-                                        ) : gitStatus.changes.length === 0 ? (
+                                        ) : visibleChanges.length === 0 ? (
                                             /* 无变更提示 */
                                             <div
                                                 className="flex flex-col items-center justify-center py-8 px-4 gap-2 text-muted-foreground">
@@ -1148,15 +1157,31 @@ export default function WorkspacePanel({
                                             <>
                                                 <div className="px-2 py-1 flex items-center justify-between">
                           <span className="text-xs text-muted-foreground">
-                            {t('workspace.filesChanged', {count: gitStatus.changes.length})}
+                            {t('workspace.filesChanged', {count: visibleChanges.length})}
+                            {untrackedCount > 0 && !showUntracked && ` (+${untrackedCount} untracked)`}
                           </span>
-                                                    <Button variant="ghost" size="sm" className="h-5 w-5 p-0"
-                                                            onClick={() => loadGitStatus(selectedWs.path)}
-                                                            title={t('common.refresh')}>
-                                                        <RefreshCw className="h-3 w-3"/>
-                                                    </Button>
+                                                    <div className="flex items-center gap-1">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setShowUntracked((v) => !v)}
+                                                            title={showUntracked ? t('workspace.hideUntracked') : t('workspace.showUntracked')}
+                                                            className={cn(
+                                                                'h-5 px-1.5 rounded text-[10px] font-mono border transition-colors',
+                                                                showUntracked
+                                                                    ? 'border-primary/50 bg-primary/10 text-primary'
+                                                                    : 'border-border text-muted-foreground hover:text-foreground',
+                                                            )}
+                                                        >
+                                                            ??
+                                                        </button>
+                                                        <Button variant="ghost" size="sm" className="h-5 w-5 p-0"
+                                                                onClick={() => loadGitStatus(selectedWs.path)}
+                                                                title={t('common.refresh')}>
+                                                            <RefreshCw className="h-3 w-3"/>
+                                                        </Button>
+                                                    </div>
                                                 </div>
-                                                {gitStatus.changes.map((change) => {
+                                                {visibleChanges.map((change: GitChange) => {
                                                     const cfg = STATUS_CONFIG[change.status] || STATUS_CONFIG['?'];
                                                     const isSelected = selectedChange === change.path;
                                                     // 从路径提取文件名和目录（处理 renamed 的 -> ）
