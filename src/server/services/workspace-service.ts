@@ -657,7 +657,12 @@ export class WorkspaceService {
                 m[1].split('\n').forEach(f => { const t = f.trim(); if (t) files.push(t); });
             }
             if (files.length === 0) {
-                try { const s = await this.gitStatus(workspacePath); files.push(...s.changes.map(c => c.path)); } catch { /* */ }
+                // 只把「已跟踪文件的变更」列为冲突——untracked（??）不会被 checkout 破坏
+                //（git 会直接带过去），把它们列为冲突并提示 stash 是误导（业界同款语义）
+                try {
+                    const s = await this.gitStatus(workspacePath);
+                    files.push(...s.changes.filter(c => c.status !== '?').map(c => c.path));
+                } catch { /* */ }
             }
             return {success: false, branch, conflicts: files.length > 0 ? files : undefined, message: msg.split('\n')[0]};
         }

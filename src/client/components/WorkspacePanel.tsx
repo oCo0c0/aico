@@ -717,6 +717,34 @@ export default function WorkspacePanel({
         }
     }, [selectedWs, middleTab, loadGitStatus]);
 
+    // 分支实时性：外部（终端/IDE）切分支后应用要跟上——
+    // ① 窗口重新聚焦时刷新（从终端切回必然触发 focus）
+    // ② Changes 标签页激活时低频轮询（15s；后台/隐藏标签不轮询）
+    useEffect(() => {
+        if (!selectedWs) return;
+        const reload = () => {
+            loadGitStatus(selectedWs.path);
+        };
+        const onFocus = () => {
+            if (document.visibilityState === 'visible') reload();
+        };
+        window.addEventListener('focus', onFocus);
+        document.addEventListener('visibilitychange', onFocus);
+        return () => {
+            window.removeEventListener('focus', onFocus);
+            document.removeEventListener('visibilitychange', onFocus);
+        };
+    }, [selectedWs, loadGitStatus]);
+
+    useEffect(() => {
+        if (!selectedWs || middleTab !== 'changes') return;
+        const timer = setInterval(() => {
+            if (document.visibilityState !== 'visible') return; // 隐藏标签页不轮询
+            loadGitStatus(selectedWs.path);
+        }, 15_000);
+        return () => clearInterval(timer);
+    }, [selectedWs, middleTab, loadGitStatus]);
+
     /**
      * 添加新工作区
      * 通过系统文件选择器让用户选取文件夹，保存到后端后自动选中
