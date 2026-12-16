@@ -166,12 +166,17 @@ describe('PiRpcProcess', () => {
             envs.push(opts?.env);
             return spawnFn(command, args, opts);
         };
-        const prev = process.env.ADW_DESKTOP;
+        // 环境隔离：不仅 ADW_DESKTOP，ELECTRON_RUN_AS_NODE 本身也可能存在于用户环境
+        //（打包应用设置的系统环境变量），必须一并清除才能构成「非桌面环境」
+        const prevAdw = process.env.ADW_DESKTOP;
+        const prevEarn = process.env.ELECTRON_RUN_AS_NODE;
         delete process.env.ADW_DESKTOP;
+        delete process.env.ELECTRON_RUN_AS_NODE;
         try {
             await PiRpcProcess.start({cwd: process.cwd(), sessionDir: 'X:/s', rpcEntry: 'f.js'}, {}, wrapped);
         } finally {
-            if (prev !== undefined) process.env.ADW_DESKTOP = prev;
+            if (prevAdw !== undefined) process.env.ADW_DESKTOP = prevAdw;
+            if (prevEarn !== undefined) process.env.ELECTRON_RUN_AS_NODE = prevEarn;
         }
         expect(envs[0]?.ELECTRON_RUN_AS_NODE).toBeUndefined();
     });
