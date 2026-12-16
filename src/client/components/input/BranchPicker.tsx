@@ -95,6 +95,21 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
         return () => document.removeEventListener('mousedown', handler);
     }, [open]);
 
+    // 分支实时性：外部（终端/IDE）切分支后按钮上的分支名要跟上——
+    // 窗口重新聚焦时刷新（从终端切回必然触发 focus）+ 弹层打开时刷新一次
+    useEffect(() => {
+        if (!workspacePath) return;
+        const onFocus = () => {
+            if (document.visibilityState === 'visible') void loadBranches();
+        };
+        window.addEventListener('focus', onFocus);
+        document.addEventListener('visibilitychange', onFocus);
+        return () => {
+            window.removeEventListener('focus', onFocus);
+            document.removeEventListener('visibilitychange', onFocus);
+        };
+    }, [workspacePath]);
+
     /** 刷新分支列表（切换成功后调用；失败保留旧列表不打断弹层） */
     const loadBranches = async () => {
         if (!workspacePath) return;
@@ -109,7 +124,8 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
 
     /**
      * 切换分支：
-     *   先查 status，有未提交改动时 confirm 询问，确认后 stash（失败提示并中止）再 checkout；
+     *   只把「已跟踪文件的变更」视为需要 stash 的改动（untracked 不会被 checkout 破坏，
+     *   git 直接带过去——把未 add 的文件也算变更并提示 stash 是误导）；
      *   checkout 失败在弹层内红字提示（conflicts 截断列出），成功刷新列表并关闭弹层。
      */
     const switchBranch = async (target: string) => {
@@ -119,10 +135,10 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
         try {
             const status = await apiGet<GitStatusResponse>(
                 `/workspace/git/status?workspacePath=${encodeURIComponent(workspacePath)}`);
-            const changeCount = status.changes?.length ?? 0;
-            if (changeCount > 0) {
+            const uncommitted = (status.changes ?? []).filter(c => c.status !== '?');
+            if (uncommitted.length > 0) {
                 const confirmed = window.confirm(
-                    t('common.chatInput.branchDirtyConfirm', {count: changeCount}));
+                    t('common.chatInput.branchDirtyConfirm', {count: uncommitted.length}));
                 if (!confirmed) return;
                 const stashResult = await apiPost<{success: boolean; message?: string}>('/workspace/git/stash', {
                     workspacePath,
@@ -166,6 +182,7 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
                 type="button"
                 onClick={() => {
                     setError(null);
+                    void loadBranches(); // 打开时刷新一次：弹层里永远看到当前真实的分支列表
                     setOpen(o => !o);
                 }}
                 disabled={disabled}
