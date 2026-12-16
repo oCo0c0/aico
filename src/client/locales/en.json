@@ -73,7 +73,9 @@
       "branchNoMatch": "No matching branches",
       "branchLocal": "Local branches",
       "branchRemote": "Remote branches",
-      "branchRemoteCheckout": "Checkout remote branch to local:"
+      "branchRemoteCheckout": "Checkout remote branch to local:",
+      "newBranchBasedOn": "Based on",
+      "newBranchBasedOnCurrent": "current branch"
     }
   },
   "nav": {

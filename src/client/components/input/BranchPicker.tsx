@@ -61,6 +61,7 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
     const [notice, setNotice] = useState<string | null>(null); // 操作成功提示（Pull/Push/新建结果）
     const [opRunning, setOpRunning] = useState<'pull' | 'push' | 'create' | null>(null);
     const [newBranchName, setNewBranchName] = useState('');
+    const [newBranchBase, setNewBranchBase] = useState(''); // 基准分支（'' = 当前分支；可选本地/远程 ref）
     const [search, setSearch] = useState(''); // 分支搜索过滤（本地+远程分支名）
     const rootRef = useRef<HTMLDivElement>(null);
 
@@ -156,7 +157,7 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
         setNotice(null);
         try {
             const result = await apiPost<{success: boolean; branch?: string; message?: string}>(
-                '/workspace/git/branch-create', {workspacePath, name});
+                '/workspace/git/branch-create', {workspacePath, name, base: newBranchBase || undefined});
             if (result.success === false) {
                 setError({message: result.message || t('common.chatInput.gitOpFailed')});
             } else {
@@ -276,7 +277,22 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
                                 {t('common.chatInput.gitPush')}
                             </button>
                         </div>
-                        {/* 新建分支：输入名字回车创建并切换 */}
+                        {/* 新建分支：基于分支选择（默认当前分支，可选本地/远程）+ 名字回车创建并切换 */}
+                        <div className="flex items-center gap-1 px-1 pb-1">
+                            <span className="shrink-0 text-[10px] text-muted-foreground/70">{t('common.chatInput.newBranchBasedOn')}</span>
+                            <select
+                                value={newBranchBase}
+                                onChange={(e) => setNewBranchBase(e.target.value)}
+                                className="h-6 min-w-0 flex-1 rounded-md border border-input bg-transparent px-1 text-[11px] outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                            >
+                                <option value="">{t('common.chatInput.newBranchBasedOnCurrent')}</option>
+                                {data.branches.map((b) => (
+                                    <option key={b.remoteRef ?? b.name} value={b.remoteRef ?? b.name}>
+                                        {b.remote ? `${b.name} (${b.remoteRef})` : b.name}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
                         <div className="flex items-center gap-1 px-1 pb-1.5">
                             <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60"/>
                             <input

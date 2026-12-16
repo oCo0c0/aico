@@ -300,6 +300,30 @@ describe('WorkspaceService', () => {
             await expect(service.gitBranchCreate(workDir, 'a b')).rejects.toThrow();
         });
 
+        it('branch-create：可指定基准分支（本地/远程 ref），base 不存在报错', async () => {
+            // 建 base 分支：main 上加一个文件，切回 main
+            git(['checkout', '-b', 'sit'], workDir);
+            fs.writeFileSync(path.join(workDir, 'sit-file.txt'), 'sit config');
+            git(['add', 'sit-file.txt'], workDir);
+            git(['commit', '-m', 'sit config'], workDir);
+            git(['checkout', 'main'], workDir);
+
+            // 从本地 sit 分支创建 → 新分支含 sit 的文件
+            const fromLocal = await service.gitBranchCreate(workDir, 'feat/from-sit', true, 'sit');
+            expect(fromLocal.success).toBe(true);
+            expect(fs.existsSync(path.join(workDir, 'sit-file.txt'))).toBe(true);
+            const branches = await service.gitBranchList(workDir);
+            expect(branches.current).toBe('feat/from-sit');
+
+            // 从远程 ref（origin/main）创建：先 fetch
+            git(['fetch', 'origin'], workDir);
+            const fromRemote = await service.gitBranchCreate(workDir, 'feat/from-origin-main', true, 'origin/main');
+            expect(fromRemote.success).toBe(true);
+
+            // base 不存在 → 报错
+            await expect(service.gitBranchCreate(workDir, 'feat/x', true, 'no-such-base')).rejects.toThrow(/不存在/);
+        });
+
         it('branchList includeRemote：含远程分支（去 origin/ 前缀、去 HEAD、本地同名不重复）', async () => {
             // 远端推一个 feature 分支（other clone）
             const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-git-br-'));

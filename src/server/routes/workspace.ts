@@ -590,10 +590,10 @@ export function createWorkspaceRoutes(workspaceService: WorkspaceService): Route
         }
     });
 
-    /** POST /api/workspace/git/branch-create  body: {workspacePath, name, checkout?} — 新建分支（默认创建即切换） */
+    /** POST /api/workspace/git/branch-create  body: {workspacePath, name, checkout?, base?} — 新建分支（可指定基准分支，默认创建即切换） */
     router.post('/git/branch-create', async (req, res) => {
         try {
-            const {workspacePath, name, checkout} = req.body as { workspacePath: string; name: string; checkout?: boolean };
+            const {workspacePath, name, checkout, base} = req.body as { workspacePath: string; name: string; checkout?: boolean; base?: string };
             if (!name || !name.trim()) {
                 res.status(400).json({code: 'VALIDATION_ERROR', message: 'name is required'});
                 return;
@@ -603,11 +603,11 @@ export function createWorkspaceRoutes(workspaceService: WorkspaceService): Route
                 res.status(400).json({code: 'VALIDATION_ERROR', message: wsCheck.error});
                 return;
             }
-            res.json(await workspaceService.gitBranchCreate(wsCheck.path!, name, checkout !== false));
+            res.json(await workspaceService.gitBranchCreate(wsCheck.path!, name, checkout !== false, base));
         } catch (err) {
-            // 非法分支名等校验错误返回 400
+            // 非法分支名/base 不存在等校验错误返回 400
             const msg = getErrorMessage(err);
-            const status = /非法|required|invalid/i.test(msg) ? 400 : 500;
+            const status = /非法|不存在|required|invalid/i.test(msg) ? 400 : 500;
             res.status(status).json({code: 'GIT_ERROR', message: msg});
         }
     });

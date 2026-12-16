@@ -798,8 +798,9 @@ export class WorkspaceService {
     /**
      * 创建新分支并切换（git checkout -b，IDEA 默认语义）。
      * 分支名用 git check-ref-format 校验（拒绝空格/..//等非法 ref，同时杜绝参数注入面）。
+     * @param base - 基准分支（本地分支名或完整远程 ref 如 origin/sit）；缺省 = 当前 HEAD
      */
-    async gitBranchCreate(workspacePath: string, name: string, checkout = true): Promise<GitCheckoutResult> {
+    async gitBranchCreate(workspacePath: string, name: string, checkout = true, base?: string): Promise<GitCheckoutResult> {
         const cwd = path.resolve(workspacePath);
         const trimmed = name.trim();
         if (!trimmed) {
@@ -808,10 +809,24 @@ export class WorkspaceService {
         try {
             await this.execGit(cwd, ['check-ref-format', '--branch', trimmed]);
         } catch {
-            throw new Error(`非法分支名："${trimmed}"（不能含空格、..、~、^ 等字符）`);
+            throw new Error(`非法分支名：“${trimmed}”（不能含空格、..、~、^ 等字符）`);
+        }
+        // 基准分支存在性校验（本地分支名或完整远程 ref）；
+        // 注意 execGit 对 exit 1 也 resolve（--quiet 下 ref 不存在仅输出为空），需检查输出非空
+        const baseRef = base?.trim();
+        if (baseRef) {
+            let verified = '';
+            try {
+                verified = (await this.execGit(cwd, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`])).trim();
+            } catch { /* 保留空串走下方报错 */ }
+            if (!verified) {
+                throw new Error(`基准分支不存在："${baseRef}"`);
+            }
         }
         try {
-            await this.execGit(cwd, checkout ? ['checkout', '-b', trimmed] : ['branch', trimmed]);
+            await this.execGit(cwd, checkout
+                ? (baseRef ? ['checkout', '-b', trimmed, baseRef] : ['checkout', '-b', trimmed])
+                : (baseRef ? ['branch', trimmed, baseRef] : ['branch', trimmed]));
             return {success: true, branch: trimmed};
         } catch (err) {
             const msg = getErrorMessage(err) || '';
