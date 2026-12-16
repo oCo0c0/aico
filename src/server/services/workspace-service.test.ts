@@ -196,4 +196,109 @@ describe('WorkspaceService', () => {
         });
     });
 
+    describe('git pull / push / branch-create（IDEA 式分支操作）', () => {
+        let workDir: string;   // 工作区（clone 自 bare remote）
+        let bareDir: string;   // 本地 bare 仓库充当远端
+
+        /** 在工作区执行 git 命令（测试辅助；参数含空格自动加引号；失败抛出含 stderr 的错误） */
+        const git = (args: string[], cwd: string = workDir): string => {
+            const {execSync} = require('child_process');
+            const quoted = args.map((a) => (/^[A-Za-z0-9@{}./_-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`));
+            try {
+                return execSync(`git ${quoted.join(' ')}`, {cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']});
+            } catch (e) {
+                const err = e as {stderr?: Buffer; stdout?: Buffer; message?: string};
+                throw new Error(`git ${args.join(' ')} failed: ${err.stderr?.toString() || err.message}`);
+            }
+        };
+
+        beforeEach(() => {
+            workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-git-work-'));
+            bareDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-git-remote-'));
+            // bare 远端：init --bare
+            git(['init', '--bare', '--initial-branch=main', '.'], bareDir);
+            // 工作区：clone 远端（空仓库警告可忽略）+ 首个提交
+            git(['clone', bareDir, '.'], workDir);
+            git(['config', 'user.email', 'test@test.com'], workDir);
+            git(['config', 'user.name', 'test'], workDir);
+            fs.writeFileSync(path.join(workDir, 'a.txt'), 'hello');
+            git(['add', 'a.txt']);
+            git(['commit', '-m', 'init']);
+            git(['push', '-u', 'origin', 'main']);
+        });
+
+        afterEach(() => {
+            fs.rmSync(workDir, {recursive: true, force: true});
+            fs.rmSync(bareDir, {recursive: true, force: true});
+        });
+
+        it('push：推送本地提交到远端成功', async () => {
+            fs.writeFileSync(path.join(workDir, 'b.txt'), 'new');
+            git(['add', 'b.txt']);
+            git(['commit', '-m', 'second']);
+
+            const result = await service.gitPush(workDir);
+            expect(result.success).toBe(true);
+        });
+
+        it('pull：远端有新提交时拉取成功；无新提交时提示已是最新', async () => {
+            // 模拟远端新提交：另一个 clone 改文件推送
+            const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-git-other-'));
+            git(['clone', bareDir, '.'], otherDir);
+            git(['config', 'user.email', 'o@t.com'], otherDir);
+            git(['config', 'user.name', 'other'], otherDir);
+            fs.writeFileSync(path.join(otherDir, 'c.txt'), 'remote');
+            git(['add', 'c.txt'], otherDir);
+            git(['commit', '-m', 'remote commit'], otherDir);
+            git(['push'], otherDir);
+            fs.rmSync(otherDir, {recursive: true, force: true});
+
+            const result = await service.gitPull(workDir);
+            expect(result.success).toBe(true);
+            expect(fs.existsSync(path.join(workDir, 'c.txt'))).toBe(true);
+
+            // 再 pull 一次：无新提交
+            const again = await service.gitPull(workDir);
+            expect(again.success).toBe(true);
+            expect(again.message).toContain('最新');
+        });
+
+        it('pull 冲突：本地与远端改同一文件时返回冲突文件列表', async () => {
+            // 远端改 a.txt
+            const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-git-other2-'));
+            git(['clone', bareDir, '.'], otherDir);
+            git(['config', 'user.email', 'o@t.com'], otherDir);
+            git(['config', 'user.name', 'other'], otherDir);
+            fs.writeFileSync(path.join(otherDir, 'a.txt'), 'remote version');
+            git(['add', 'a.txt'], otherDir);
+            git(['commit', '-m', 'remote edit'], otherDir);
+            git(['push'], otherDir);
+            fs.rmSync(otherDir, {recursive: true, force: true});
+            // 本地改同一文件并提交
+            fs.writeFileSync(path.join(workDir, 'a.txt'), 'local version');
+            git(['add', 'a.txt']);
+            git(['commit', '-m', 'local edit']);
+
+            const result = await service.gitPull(workDir);
+            expect(result.success).toBe(false);
+            expect(result.conflicts).toContain('a.txt');
+            // 服务端已 merge --abort 回滚冲突现场；测试清理兜底（无 merge 时容忍失败）
+            try { git(['merge', '--abort']); } catch { /* 已回滚 */ }
+        });
+
+        it('branch-create：创建并切换到新分支', async () => {
+            const result = await service.gitBranchCreate(workDir, 'feature/new-thing');
+            expect(result.success).toBe(true);
+            expect(result.branch).toBe('feature/new-thing');
+            // 当前分支已切换
+            const branches = await service.gitBranchList(workDir);
+            expect(branches.current).toBe('feature/new-thing');
+        });
+
+        it('branch-create：非法分支名拒绝（防注入/防坏 ref）', async () => {
+            await expect(service.gitBranchCreate(workDir, 'bad..name')).rejects.toThrow();
+            await expect(service.gitBranchCreate(workDir, 'a b')).rejects.toThrow();
+        });
+    });
+
 });

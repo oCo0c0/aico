@@ -61,7 +61,14 @@
       "optimizeRetry": "Retry",
       "adopt": "Adopt",
       "regenerate": "Regenerate",
-      "discard": "Discard"
+      "discard": "Discard",
+      "gitPull": "Pull",
+      "gitPush": "Push",
+      "newBranchPlaceholder": "New branch name…",
+      "newBranchCreate": "Create",
+      "gitOpFailed": "Operation failed",
+      "gitOpDone": "Done",
+      "branchCreated": "Created and switched to {{name}}"
     }
   },
   "nav": {

@@ -559,6 +559,58 @@ export function createWorkspaceRoutes(workspaceService: WorkspaceService): Route
         }
     });
 
+    /** POST /api/workspace/git/pull  body: {workspacePath} — 拉取远端更新（冲突时回滚并返回冲突列表） */
+    router.post('/git/pull', async (req, res) => {
+        try {
+            const {workspacePath} = req.body as { workspacePath: string };
+            const wsCheck = requireAllowedWorkspace(workspacePath);
+            if (!wsCheck.valid) {
+                res.status(400).json({code: 'VALIDATION_ERROR', message: wsCheck.error});
+                return;
+            }
+            res.json(await workspaceService.gitPull(wsCheck.path!));
+        } catch (err) {
+            res.status(500).json({code: 'GIT_ERROR', message: getErrorMessage(err)});
+        }
+    });
+
+    /** POST /api/workspace/git/push  body: {workspacePath} — 推送本地提交（无上游自动 -u 关联 origin） */
+    router.post('/git/push', async (req, res) => {
+        try {
+            const {workspacePath} = req.body as { workspacePath: string };
+            const wsCheck = requireAllowedWorkspace(workspacePath);
+            if (!wsCheck.valid) {
+                res.status(400).json({code: 'VALIDATION_ERROR', message: wsCheck.error});
+                return;
+            }
+            res.json(await workspaceService.gitPush(wsCheck.path!));
+        } catch (err) {
+            res.status(500).json({code: 'GIT_ERROR', message: getErrorMessage(err)});
+        }
+    });
+
+    /** POST /api/workspace/git/branch-create  body: {workspacePath, name, checkout?} — 新建分支（默认创建即切换） */
+    router.post('/git/branch-create', async (req, res) => {
+        try {
+            const {workspacePath, name, checkout} = req.body as { workspacePath: string; name: string; checkout?: boolean };
+            if (!name || !name.trim()) {
+                res.status(400).json({code: 'VALIDATION_ERROR', message: 'name is required'});
+                return;
+            }
+            const wsCheck = requireAllowedWorkspace(workspacePath);
+            if (!wsCheck.valid) {
+                res.status(400).json({code: 'VALIDATION_ERROR', message: wsCheck.error});
+                return;
+            }
+            res.json(await workspaceService.gitBranchCreate(wsCheck.path!, name, checkout !== false));
+        } catch (err) {
+            // 非法分支名等校验错误返回 400
+            const msg = getErrorMessage(err);
+            const status = /非法|required|invalid/i.test(msg) ? 400 : 500;
+            res.status(status).json({code: 'GIT_ERROR', message: msg});
+        }
+    });
+
     /** POST /api/workspace/git/merge  body: {workspacePath, sourceBranch} */
     router.post('/git/merge', async (req, res) => {
         try {

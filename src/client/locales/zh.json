@@ -61,7 +61,14 @@
       "optimizeRetry": "重试",
       "adopt": "采纳",
       "regenerate": "重新生成",
-      "discard": "放弃"
+      "discard": "放弃",
+      "gitPull": "拉取",
+      "gitPush": "推送",
+      "newBranchPlaceholder": "新建分支名…",
+      "newBranchCreate": "创建",
+      "gitOpFailed": "操作失败",
+      "gitOpDone": "操作完成",
+      "branchCreated": "已创建并切换到 {{name}}"
     }
   },
   "nav": {

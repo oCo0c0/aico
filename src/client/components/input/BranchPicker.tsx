@@ -13,7 +13,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import {AnimatePresence, motion} from 'framer-motion';
-import {Check, ChevronDown, GitBranch, Loader2} from 'lucide-react';
+import {ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, GitBranch, Loader2} from 'lucide-react';
 import {apiGet, apiPost} from '../../api';
 import {cn} from '../../lib/utils';
 
@@ -58,6 +58,9 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
     const [open, setOpen] = useState(false);
     const [switching, setSwitching] = useState(false);
     const [error, setError] = useState<PickerError | null>(null);
+    const [notice, setNotice] = useState<string | null>(null); // 操作成功提示（Pull/Push/新建结果）
+    const [opRunning, setOpRunning] = useState<'pull' | 'push' | 'create' | null>(null);
+    const [newBranchName, setNewBranchName] = useState('');
     const rootRef = useRef<HTMLDivElement>(null);
 
     // workspacePath 变化（或首次挂载）时拉取本地分支；失败（非 git 目录等）时隐藏组件
@@ -119,6 +122,51 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
             setData(res);
         } catch {
             // 静默：保留旧数据
+        }
+    };
+
+    /** Pull / Push / 新建分支（IDEA 式快捷操作；结果与错误同弹层展示） */
+    const runOp = async (op: 'pull' | 'push') => {
+        if (!workspacePath || opRunning) return;
+        setOpRunning(op);
+        setError(null);
+        setNotice(null);
+        try {
+            const result = await apiPost<{success: boolean; message?: string}>(
+                `/workspace/git/${op}`, {workspacePath});
+            if (result.success === false) {
+                setError({message: result.message || t('common.chatInput.gitOpFailed')});
+            } else {
+                setNotice(result.message || t('common.chatInput.gitOpDone'));
+                await loadBranches();
+            }
+        } catch (err) {
+            setError({message: err instanceof Error ? err.message : t('common.chatInput.gitOpFailed')});
+        } finally {
+            setOpRunning(null);
+        }
+    };
+
+    /** 新建分支（默认创建即切换；成功后刷新列表并保持弹层打开，方便连续操作） */
+    const createBranch = async (name: string) => {
+        if (!workspacePath || opRunning) return;
+        setOpRunning('create');
+        setError(null);
+        setNotice(null);
+        try {
+            const result = await apiPost<{success: boolean; branch?: string; message?: string}>(
+                '/workspace/git/branch-create', {workspacePath, name});
+            if (result.success === false) {
+                setError({message: result.message || t('common.chatInput.gitOpFailed')});
+            } else {
+                setNewBranchName('');
+                setNotice(t('common.chatInput.branchCreated', {name: result.branch ?? name}));
+                await loadBranches();
+            }
+        } catch (err) {
+            setError({message: err instanceof Error ? err.message : t('common.chatInput.gitOpFailed')});
+        } finally {
+            setOpRunning(null);
         }
     };
 
@@ -202,8 +250,57 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
                         animate={{opacity: 1, y: 0}}
                         exit={{opacity: 0, y: 4}}
                         transition={{duration: 0.15}}
-                        className="absolute bottom-full mb-2 left-0 z-[500] w-64 rounded-lg border border-border bg-popover p-1 shadow-apple-lg"
+                        className="absolute bottom-full mb-2 left-0 z-[500] w-72 rounded-lg border border-border bg-popover p-1 shadow-apple-lg"
                     >
+                        {/* 快捷操作区（IDEA 式）：Pull / Push / 新建分支 */}
+                        <div className="flex items-center gap-1 px-1 pt-1 pb-1.5">
+                            <button
+                                type="button"
+                                disabled={opRunning !== null}
+                                onClick={() => void runOp('pull')}
+                                title={t('common.chatInput.gitPull')}
+                                className="inline-flex h-6 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                            >
+                                {opRunning === 'pull' ? <Loader2 className="h-3 w-3 animate-spin"/> : <ArrowDownToLine className="h-3 w-3"/>}
+                                {t('common.chatInput.gitPull')}
+                            </button>
+                            <button
+                                type="button"
+                                disabled={opRunning !== null}
+                                onClick={() => void runOp('push')}
+                                title={t('common.chatInput.gitPush')}
+                                className="inline-flex h-6 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                            >
+                                {opRunning === 'push' ? <Loader2 className="h-3 w-3 animate-spin"/> : <ArrowUpFromLine className="h-3 w-3"/>}
+                                {t('common.chatInput.gitPush')}
+                            </button>
+                        </div>
+                        {/* 新建分支：输入名字回车创建并切换 */}
+                        <div className="flex items-center gap-1 px-1 pb-1.5">
+                            <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60"/>
+                            <input
+                                value={newBranchName}
+                                onChange={(e) => setNewBranchName(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && newBranchName.trim()) {
+                                        e.preventDefault();
+                                        void createBranch(newBranchName.trim());
+                                    }
+                                }}
+                                placeholder={t('common.chatInput.newBranchPlaceholder')}
+                                className="h-6 min-w-0 flex-1 rounded-md border border-input bg-transparent px-2 text-[11px] outline-none placeholder:text-muted-foreground/50 focus-visible:ring-1 focus-visible:ring-ring"
+                            />
+                            <button
+                                type="button"
+                                disabled={!newBranchName.trim() || opRunning !== null}
+                                onClick={() => void createBranch(newBranchName.trim())}
+                                title={t('common.chatInput.newBranchCreate')}
+                                className="inline-flex h-6 shrink-0 items-center rounded-md bg-primary px-2 text-[11px] font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+                            >
+                                {opRunning === 'create' ? <Loader2 className="h-3 w-3 animate-spin"/> : t('common.chatInput.newBranchCreate')}
+                            </button>
+                        </div>
+                        <div className="mx-1 border-t border-border/60"/>
                         <p className="px-2 pt-1 pb-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
                             {t('common.chatInput.branch')}
                         </p>
@@ -231,6 +328,12 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
                                 <Loader2 className="h-3 w-3 shrink-0 animate-spin"/>
                                 {t('common.chatInput.branchSwitching')}
                             </p>
+                        )}
+                        {/* 操作成功提示（Pull/Push/新建分支结果，下次操作或关闭弹层清除） */}
+                        {notice && (
+                            <div className="mt-1 border-t border-border/60 px-2 pt-1.5 pb-1 text-[11px] text-emerald-600">
+                                <p className="break-all">{notice}</p>
+                            </div>
                         )}
                         {/* 错误红字：保留到下次操作或关闭弹层 */}
                         {error && (

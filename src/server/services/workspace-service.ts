@@ -693,6 +693,107 @@ export class WorkspaceService {
         }
     }
 
+    /**
+     * 拉取远端更新（git pull --no-rebase）。
+     * 无新提交时 success=true + message 含「已是最新」；冲突时 success=false + conflicts 列表。
+     * @param workspacePath - 工作区路径
+     * @param remote - 远端名（默认 origin）
+     */
+    async gitPull(workspacePath: string, remote = 'origin'): Promise<GitCheckoutResult & {conflicts?: string[]}> {
+        const cwd = path.resolve(workspacePath);
+        // 不复用 execGit：它对 code 0/1 都 resolve（merge 冲突 exit 1），拿不到 stderr 就无法识别冲突现场
+        const {code, stdout, stderr} = await new Promise<{code: number; stdout: string; stderr: string}>((resolve) => {
+            const child = spawn('git', ['pull', '--no-rebase', remote], {cwd, stdio: ['ignore', 'pipe', 'pipe']});
+            let out = '';
+            let errOut = '';
+            const timer = setTimeout(() => child.kill(), GIT_TIMEOUT_MS);
+            child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+            child.stderr.on('data', (d: Buffer) => { errOut += d.toString(); });
+            child.on('close', (c) => {
+                clearTimeout(timer);
+                resolve({code: c ?? -1, stdout: out, stderr: errOut});
+            });
+        });
+
+        if (code === 0) {
+            // 无新提交时 git 输出 Already up to date.
+            const message = /up to date/i.test(stdout) ? '已是最新，无远端新提交' : '已拉取远端更新';
+            return {success: true, branch: '', message};
+        }
+
+        const combined = `${stdout}\n${stderr}`;
+        const files: string[] = [];
+        const conflictRe = /CONFLICT \([^)]+\): Merge conflict in (.+)/g;
+        let m: RegExpExecArray | null;
+        while ((m = conflictRe.exec(combined)) !== null) files.push(m[1].trim());
+        // 冲突现场恢复：merge --abort（让用户自行决定 stash/提交后再拉）
+        if (files.length > 0) {
+            await this.execGit(cwd, ['merge', '--abort']).catch(() => undefined);
+        }
+        const hint = files.length > 0
+            ? `拉取产生冲突（已回滚）：${files.length} 个文件需先提交或 stash`
+            : /no tracking information/i.test(combined)
+                ? '当前分支未设置上游，请先推送一次（push 时自动关联）'
+                : (stderr.trim() || combined.trim()).split('\n')[0];
+        return {success: false, branch: '', conflicts: files.length > 0 ? files : undefined, message: hint};
+    }
+
+    /**
+     * 推送本地提交（git push）。当前分支无上游时自动 -u 关联 origin。
+     * @param workspacePath - 工作区路径
+     * @param remote - 远端名（默认 origin）
+     */
+    async gitPush(workspacePath: string, remote = 'origin'): Promise<GitCheckoutResult> {
+        const cwd = path.resolve(workspacePath);
+        const branch = (await this.execGit(cwd, ['branch', '--show-current'])).trim();
+        if (!branch) {
+            return {success: false, branch: '', message: '当前处于 detached HEAD，无法推送'};
+        }
+        // 检查是否有上游：无则 -u 关联（IDEA 语义：push 时自动 set upstream）
+        let hasUpstream = true;
+        try {
+            await this.execGit(cwd, ['rev-parse', '--abbrev-ref', `${branch}@{upstream}`]);
+        } catch {
+            hasUpstream = false;
+        }
+        try {
+            await this.execGit(cwd, hasUpstream ? ['push', remote] : ['push', '-u', remote, branch]);
+            return {success: true, branch};
+        } catch (err) {
+            const msg = getErrorMessage(err) || '';
+            // 非快进（远端有本地没有的提交）→ 提示先拉取
+            const hint = /rejected|fetch first|behind/i.test(msg)
+                ? '推送被拒（远端有新提交），请先拉取（Pull）解决后再推'
+                : msg.split('\n')[0];
+            return {success: false, branch, message: hint};
+        }
+    }
+
+    /**
+     * 创建新分支并切换（git checkout -b，IDEA 默认语义）。
+     * 分支名用 git check-ref-format 校验（拒绝空格/..//等非法 ref，同时杜绝参数注入面）。
+     */
+    async gitBranchCreate(workspacePath: string, name: string, checkout = true): Promise<GitCheckoutResult> {
+        const cwd = path.resolve(workspacePath);
+        const trimmed = name.trim();
+        if (!trimmed) {
+            throw new Error('Branch name is required');
+        }
+        try {
+            await this.execGit(cwd, ['check-ref-format', '--branch', trimmed]);
+        } catch {
+            throw new Error(`非法分支名："${trimmed}"（不能含空格、..、~、^ 等字符）`);
+        }
+        try {
+            await this.execGit(cwd, checkout ? ['checkout', '-b', trimmed] : ['branch', trimmed]);
+            return {success: true, branch: trimmed};
+        } catch (err) {
+            const msg = getErrorMessage(err) || '';
+            const hint = /already exists/i.test(msg) ? `分支 "${trimmed}" 已存在` : msg.split('\n')[0];
+            return {success: false, branch: trimmed, message: hint};
+        }
+    }
+
     async gitCheckoutForce(workspacePath: string, branch: string): Promise<GitCheckoutResult> {
         const cwd = path.resolve(workspacePath);
         try {
