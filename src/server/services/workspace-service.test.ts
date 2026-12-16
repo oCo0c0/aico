@@ -299,6 +299,35 @@ describe('WorkspaceService', () => {
             await expect(service.gitBranchCreate(workDir, 'bad..name')).rejects.toThrow();
             await expect(service.gitBranchCreate(workDir, 'a b')).rejects.toThrow();
         });
+
+        it('branchList includeRemote：含远程分支（去 origin/ 前缀、去 HEAD、本地同名不重复）', async () => {
+            // 远端推一个 feature 分支（other clone）
+            const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-git-br-'));
+            git(['clone', bareDir, '.'], otherDir);
+            git(['config', 'user.email', 'o@t.com'], otherDir);
+            git(['config', 'user.name', 'other'], otherDir);
+            git(['checkout', '-b', 'feature/remote-only'], otherDir);
+            fs.writeFileSync(path.join(otherDir, 'r.md'), 'x');
+            git(['add', 'r.md'], otherDir);
+            git(['commit', '-m', 'remote branch commit'], otherDir);
+            git(['push', '-u', 'origin', 'feature/remote-only'], otherDir);
+            fs.rmSync(otherDir, {recursive: true, force: true});
+
+            const withRemote = await service.gitBranchList(workDir, {includeRemote: true});
+            const names = withRemote.branches.map((b) => b.name);
+            expect(names).toContain('main');
+            expect(names).toContain('feature/remote-only'); // 去了 origin/ 前缀
+            const remoteBranch = withRemote.branches.find((b) => b.name === 'feature/remote-only')!;
+            expect(remoteBranch.remote).toBe(true);
+            expect(remoteBranch.remoteRef).toBe('origin/feature/remote-only');
+            // 本地同名不重复、无 HEAD 指针
+            expect(names.filter((n) => n === 'main')).toHaveLength(1);
+            expect(names.some((n) => n.includes('HEAD'))).toBe(false);
+
+            // 不带 includeRemote：仅本地
+            const localOnly = await service.gitBranchList(workDir);
+            expect(localOnly.branches.some((b) => b.remote)).toBe(false);
+        });
     });
 
 });

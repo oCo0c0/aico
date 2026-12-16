@@ -476,16 +476,17 @@ export function createWorkspaceRoutes(workspaceService: WorkspaceService): Route
 
     // ==================== Git 分支操作 ====================
 
-    /** GET /api/workspace/git/branches?workspacePath=xxx */
+    /** GET /api/workspace/git/branches?workspacePath=xxx&includeRemote=1（含远程分支，去 origin/ 前缀去重） */
     router.get('/git/branches', async (req, res) => {
         try {
             const workspacePath = req.query.workspacePath as string;
+            const includeRemote = req.query.includeRemote === '1' || req.query.includeRemote === 'true';
             const wsCheck = requireAllowedWorkspace(workspacePath);
             if (!wsCheck.valid) {
                 res.status(400).json({code: 'VALIDATION_ERROR', message: wsCheck.error});
                 return;
             }
-            res.json(await workspaceService.gitBranchList(wsCheck.path!));
+            res.json(await workspaceService.gitBranchList(wsCheck.path!, {includeRemote}));
         } catch (err) {
             res.status(500).json({code: 'GIT_ERROR', message: getErrorMessage(err)});
         }

@@ -68,7 +68,12 @@
       "newBranchCreate": "创建",
       "gitOpFailed": "操作失败",
       "gitOpDone": "操作完成",
-      "branchCreated": "已创建并切换到 {{name}}"
+      "branchCreated": "已创建并切换到 {{name}}",
+      "branchSearchPlaceholder": "搜索分支…",
+      "branchNoMatch": "无匹配分支",
+      "branchLocal": "本地分支",
+      "branchRemote": "远程分支",
+      "branchRemoteCheckout": "检出远程分支到本地："
     }
   },
   "nav": {

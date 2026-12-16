@@ -141,6 +141,10 @@ export interface GitDiffResult {
 export interface GitBranch {
     name: string;
     current: boolean;
+    /** 是否远程分支（includeRemote 查询时标记） */
+    remote?: boolean;
+    /** 远程分支完整 ref（如 origin/feature-x；checkout 远程分支时用） */
+    remoteRef?: string;
 }
 
 /** 分支列表查询结果 */
@@ -633,14 +637,36 @@ export class WorkspaceService {
 
     // ==================== Git 分支操作 ====================
 
-    async gitBranchList(workspacePath: string): Promise<GitBranchListResult> {
+    async gitBranchList(workspacePath: string, opts?: {includeRemote?: boolean}): Promise<GitBranchListResult> {
         const cwd = path.resolve(workspacePath);
+        // 本地分支（现状不变）
         const output = await this.execGit(cwd, ['branch', '--list', '--format=%(refname:short)']);
         const current = (await this.execGit(cwd, ['branch', '--show-current'])).trim();
-        const branches = output.trim().split('\n')
+        const branches: GitBranch[] = output.trim().split('\n')
             .map(name => name.trim())
             .filter(Boolean)
             .map(name => ({name, current: name === current}));
+
+        // 远程分支（可选；先 fetch 刷新 remote-tracking refs；去 origin/ 前缀、去 HEAD 指针、跳过本地已有的同名分支）
+        if (opts?.includeRemote) {
+            try {
+                await this.execGit(cwd, ['fetch', '--quiet'], GIT_NETWORK_TIMEOUT_MS);
+            } catch { /* 无远端时静默 */ }
+            try {
+                const remoteOutput = await this.execGit(cwd, ['branch', '-r', '--format=%(refname:short)']);
+                const localNames = new Set(branches.map((b) => b.name));
+                for (const line of remoteOutput.trim().split('\n')) {
+                    const full = line.trim();
+                    if (!full || full.endsWith('/HEAD')) continue;
+                    const short = full.replace(/^[^/]+\//, ''); // origin/feature-x → feature-x
+                    if (!short || short.endsWith('HEAD') || localNames.has(short)) continue;
+                    branches.push({name: short, current: false, remote: true, remoteRef: full});
+                }
+            } catch {
+                // 无远端/网络失败：仅返回本地分支
+            }
+        }
+
         return {branches, current};
     }
 

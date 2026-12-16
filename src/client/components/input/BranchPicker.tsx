@@ -19,7 +19,7 @@ import {cn} from '../../lib/utils';
 
 /** GET /workspace/git/branches 响应（仅本地分支） */
 interface GitBranchesResponse {
-    branches: Array<{name: string; current: boolean}>;
+    branches: Array<{name: string; current: boolean; remote?: boolean; remoteRef?: string}>;
     current: string;
 }
 
@@ -61,6 +61,7 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
     const [notice, setNotice] = useState<string | null>(null); // 操作成功提示（Pull/Push/新建结果）
     const [opRunning, setOpRunning] = useState<'pull' | 'push' | 'create' | null>(null);
     const [newBranchName, setNewBranchName] = useState('');
+    const [search, setSearch] = useState(''); // 分支搜索过滤（本地+远程分支名）
     const rootRef = useRef<HTMLDivElement>(null);
 
     // workspacePath 变化（或首次挂载）时拉取本地分支；失败（非 git 目录等）时隐藏组件
@@ -113,12 +114,12 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
         };
     }, [workspacePath]);
 
-    /** 刷新分支列表（切换成功后调用；失败保留旧列表不打断弹层） */
+    /** 刷新分支列表（含远程分支；切换/操作后调用；失败保留旧列表不打断弹层） */
     const loadBranches = async () => {
         if (!workspacePath) return;
         try {
             const res = await apiGet<GitBranchesResponse>(
-                `/workspace/git/branches?workspacePath=${encodeURIComponent(workspacePath)}`);
+                `/workspace/git/branches?workspacePath=${encodeURIComponent(workspacePath)}&includeRemote=1`);
             setData(res);
         } catch {
             // 静默：保留旧数据
@@ -300,28 +301,75 @@ export function BranchPicker({workspacePath, disabled}: BranchPickerProps) {
                                 {opRunning === 'create' ? <Loader2 className="h-3 w-3 animate-spin"/> : t('common.chatInput.newBranchCreate')}
                             </button>
                         </div>
+                        {/* 搜索过滤 */}
+                        <div className="px-1 pb-1.5">
+                            <input
+                                value={search}
+                                onChange={(e) => setSearch(e.target.value)}
+                                placeholder={t('common.chatInput.branchSearchPlaceholder')}
+                                className="h-6 w-full rounded-md border border-input bg-transparent px-2 text-[11px] outline-none placeholder:text-muted-foreground/50 focus-visible:ring-1 focus-visible:ring-ring"
+                            />
+                        </div>
                         <div className="mx-1 border-t border-border/60"/>
-                        <p className="px-2 pt-1 pb-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
-                            {t('common.chatInput.branch')}
-                        </p>
-                        <div className="max-h-56 overflow-y-auto">
-                            {data.branches.map(b => (
-                                <button
-                                    key={b.name}
-                                    type="button"
-                                    onClick={() => void switchBranch(b.name)}
-                                    disabled={switching}
-                                    className={cn(
-                                        'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors disabled:opacity-50',
-                                        b.current
-                                            ? 'bg-accent text-foreground font-medium'
-                                            : 'text-muted-foreground hover:bg-accent hover:text-foreground',
-                                    )}
-                                >
-                                    {b.current ? <Check className="h-3.5 w-3.5"/> : <span className="w-3.5"/>}
-                                    <span className="truncate">{b.name}</span>
-                                </button>
-                            ))}
+                        <div className="max-h-64 overflow-y-auto">
+                            {(() => {
+                                const q = search.trim().toLowerCase();
+                                const match = (n: string) => !q || n.toLowerCase().includes(q);
+                                const localBranches = data.branches.filter((b) => !b.remote && match(b.name));
+                                const remoteBranches = data.branches.filter((b) => b.remote && match(b.name));
+                                if (localBranches.length === 0 && remoteBranches.length === 0) {
+                                    return <p className="px-2 py-2 text-[11px] text-muted-foreground">{t('common.chatInput.branchNoMatch')}</p>;
+                                }
+                                return (
+                                    <>
+                                        {/* 本地分支组 */}
+                                        {localBranches.length > 0 && (
+                                            <p className="px-2 pt-1 pb-0.5 text-[10px] uppercase tracking-wide text-muted-foreground/70">
+                                                {t('common.chatInput.branchLocal')} ({localBranches.length})
+                                            </p>
+                                        )}
+                                        {localBranches.map((b) => (
+                                            <button
+                                                key={b.name}
+                                                type="button"
+                                                onClick={() => void switchBranch(b.name)}
+                                                disabled={switching}
+                                                className={cn(
+                                                    'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors disabled:opacity-50',
+                                                    b.current
+                                                        ? 'bg-accent text-foreground font-medium'
+                                                        : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                                                )}
+                                            >
+                                                {b.current ? <Check className="h-3.5 w-3.5"/> : <span className="w-3.5"/>}
+                                                <span className="truncate">{b.name}</span>
+                                            </button>
+                                        ))}
+                                        {/* 远程分支组（点击 checkout 自动建本地跟踪分支） */}
+                                        {remoteBranches.length > 0 && (
+                                            <>
+                                                <p className="px-2 pt-1.5 pb-0.5 text-[10px] uppercase tracking-wide text-muted-foreground/70">
+                                                    {t('common.chatInput.branchRemote')} ({remoteBranches.length})
+                                                </p>
+                                                {remoteBranches.map((b) => (
+                                                    <button
+                                                        key={b.remoteRef ?? b.name}
+                                                        type="button"
+                                                        onClick={() => void switchBranch(b.name)}
+                                                        disabled={switching}
+                                                        title={`${t('common.chatInput.branchRemoteCheckout')} ${b.remoteRef ?? ''}`}
+                                                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                                                    >
+                                                        <span className="w-3.5"/>
+                                                        <span className="truncate">{b.name}</span>
+                                                        <span className="ml-auto shrink-0 text-[9px] text-muted-foreground/50">origin</span>
+                                                    </button>
+                                                ))}
+                                            </>
+                                        )}
+                                    </>
+                                );
+                            })()}
                         </div>
                         {switching && (
                             <p className="flex items-center gap-1.5 px-2 pt-1.5 pb-1 text-[11px] text-muted-foreground">

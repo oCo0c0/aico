@@ -68,7 +68,12 @@
       "newBranchCreate": "Create",
       "gitOpFailed": "Operation failed",
       "gitOpDone": "Done",
-      "branchCreated": "Created and switched to {{name}}"
+      "branchCreated": "Created and switched to {{name}}",
+      "branchSearchPlaceholder": "Search branches…",
+      "branchNoMatch": "No matching branches",
+      "branchLocal": "Local branches",
+      "branchRemote": "Remote branches",
+      "branchRemoteCheckout": "Checkout remote branch to local:"
     }
   },
   "nav": {
