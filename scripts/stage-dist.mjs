@@ -33,13 +33,17 @@ function cpDir(src, dest) {
 }
 
 function stageAssets() {
-    // bridge（纯 mjs，不经 tsc，直接拷贝）
+    // bridge（纯 mjs，不经 tsc，直接拷贝）——
+    // 通配 src/bridge/*.mjs 全量拷贝：硬编码单文件清单会漏新增模块
+    //（曾因漏拷 retry-policy.mjs 导致桌面版 bridge 启动即 ERR_MODULE_NOT_FOUND）
     const bridgeDir = path.join(ROOT, 'dist', 'bridge');
     fs.mkdirSync(bridgeDir, {recursive: true});
-    fs.copyFileSync(
-        path.join(ROOT, 'src', 'bridge', 'claude-bridge.mjs'),
-        path.join(bridgeDir, 'claude-bridge.mjs'),
-    );
+    const srcBridgeDir = path.join(ROOT, 'src', 'bridge');
+    for (const f of fs.readdirSync(srcBridgeDir)) {
+        if (f.endsWith('.mjs')) {
+            fs.copyFileSync(path.join(srcBridgeDir, f), path.join(bridgeDir, f));
+        }
+    }
 
     // Excel 模板
     const tplDir = path.join(ROOT, 'dist', 'templates');

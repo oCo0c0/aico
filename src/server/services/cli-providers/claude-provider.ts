@@ -522,8 +522,12 @@ async loadModelOptions(): Promise<CLIProviderModelOptions> {
                     this.healthCheckTimer = null;
                 }
 
-                // Reject 所有 pending 请求（主动释放时不 reject，避免噪音）
+                // 启动期退出：必须 reject start() 返回的 Promise ——
+                // 否则 ensureStarted 的首个等待者（initialize/switchProvider/status）永久挂死，
+                // 应用整体假死（曾因打包漏拷 retry-policy.mjs 导致 bridge 秒退而全线卡死）。
+                // ready 后的运行期崩溃：Promise 已 resolve，此处 reject 为无害 no-op。
                 if (!this.disposing) {
+                    reject(new Error(`Bridge process exited during startup (code ${code}, signal ${signal ?? 'null'})`));
                     for (const [, req] of this.pendingRequests) {
                         req.reject(new Error(`Bridge process exited with code ${code}`));
                     }
