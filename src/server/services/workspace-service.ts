@@ -582,17 +582,18 @@ export class WorkspaceService {
                 }
             } else {
                 // 已跟踪文件：并行获取暂存区和工作区的 diff，然后合并
+                //（diff 检测到差异时 exit 1 是正常语义，需 allowExitOne）
                 const [unstaged, staged] = await Promise.all([
-                    this.execGit(resolvedPath, ['diff', '--', filePath]).catch(() => ''),
-                    this.execGit(resolvedPath, ['diff', '--cached', '--', filePath]).catch(() => ''),
+                    this.execGit(resolvedPath, ['diff', '--', filePath], GIT_TIMEOUT_MS, {allowExitOne: true}).catch(() => ''),
+                    this.execGit(resolvedPath, ['diff', '--cached', '--', filePath], GIT_TIMEOUT_MS, {allowExitOne: true}).catch(() => ''),
                 ]);
                 diff = joinDiffs(staged, unstaged);
             }
         } else {
-            // 整个工作树：并行获取暂存区和工作区的 diff
+            // 整个工作树：并行获取暂存区和工作区的 diff（同上 allowExitOne）
             const [unstaged, staged] = await Promise.all([
-                this.execGit(resolvedPath, ['diff']).catch(() => ''),
-                this.execGit(resolvedPath, ['diff', '--cached']).catch(() => ''),
+                this.execGit(resolvedPath, ['diff'], GIT_TIMEOUT_MS, {allowExitOne: true}).catch(() => ''),
+                this.execGit(resolvedPath, ['diff', '--cached'], GIT_TIMEOUT_MS, {allowExitOne: true}).catch(() => ''),
             ]);
             diff = joinDiffs(staged, unstaged);
         }
@@ -677,14 +678,28 @@ export class WorkspaceService {
             return {success: true, branch};
         } catch (err) {
             const msg = getErrorMessage(err) || '';
-            const files: string[] = [];
-            const m = msg.match(/would be overwritten by merge:\s*([\s\S]*?)\n/i);
-            if (m) {
-                m[1].split('\n').forEach(f => { const t = f.trim(); if (t) files.push(t); });
-            }
+            // 解析挡路文件（两种阻挡的 git 文案，文件行以 tab 缩进、止于非缩进行）：
+            // ① tracked：「Your local changes ... would be overwritten by checkout/merge」
+            // ② untracked：「The following untracked working tree files would be overwritten」
+            const collect = (headerRe: RegExp): string[] => {
+                const m = msg.match(headerRe);
+                if (!m || m.index === undefined) return [];
+                const rest = msg.slice(m.index + m[0].length);
+                const out: string[] = [];
+                for (const raw of rest.split('\n')) {
+                    if (!raw.startsWith('\t')) break;  // 文件行以 tab 缩进，遇非缩进行即列表结束
+                    const t = raw.trim();
+                    if (t && !out.includes(t)) out.push(t);
+                }
+                return out;
+            };
+            const files: string[] = [
+                ...collect(/would be overwritten by (?:checkout|merge):\n/i),
+                ...collect(/untracked working tree files would be overwritten by checkout:\n/i),
+            ];
             if (files.length === 0) {
-                // 只把「已跟踪文件的变更」列为冲突——untracked（??）不会被 checkout 破坏
-                //（git 会直接带过去），把它们列为冲突并提示 stash 是误导（业界同款语义）
+                // 兜底：git 文案变体时列已跟踪变更——untracked（??）单独阻挡时
+                // 上面②已覆盖；此处仍排除 untracked（它们不会破坏 checkout 携带语义）
                 try {
                     const s = await this.gitStatus(workspacePath);
                     files.push(...s.changes.filter(c => c.status !== '?').map(c => c.path));
@@ -696,7 +711,9 @@ export class WorkspaceService {
 
     async gitStash(workspacePath: string, message?: string): Promise<GitStashResult> {
         const cwd = path.resolve(workspacePath);
-        const args = message ? ['stash', 'push', '-m', message] : ['stash', 'push'];
+        // -u：连 untracked 一并收——「stash 后切换」场景若 untracked 挡路，
+        // 只收 tracked 修改的 stash 解除不了阻挡（git 默认不含 untracked）
+        const args = message ? ['stash', 'push', '-u', '-m', message] : ['stash', 'push', '-u'];
         try {
             const output = await this.execGit(cwd, args);
             return {success: true, message: output.trim() || 'Stashed'};
@@ -812,7 +829,7 @@ export class WorkspaceService {
             throw new Error(`非法分支名：“${trimmed}”（不能含空格、..、~、^ 等字符）`);
         }
         // 基准分支存在性校验（本地分支名或完整远程 ref）；
-        // 注意 execGit 对 exit 1 也 resolve（--quiet 下 ref 不存在仅输出为空），需检查输出非空
+        // rev-parse --verify --quiet 对不存在的 ref exit 1（严格化后 reject）——catch 后保留空串走下方报错
         const baseRef = base?.trim();
         if (baseRef) {
             let verified = '';
@@ -875,17 +892,24 @@ export class WorkspaceService {
      * 执行 Git 命令并返回标准输出内容。
      *
      * 通过 child_process.spawn 启动 git 子进程，捕获 stdout 和 stderr。
-     * 退出码为 0 表示命令成功执行，退出码为 1 在 diff 命令中表示存在差异
-     * （这是 git diff 的正常行为，不视为错误），其他退出码视为失败。
+     * 退出码为 0 表示命令成功执行；退出码 1 **仅对 git diff**（检测到差异
+     * 是正常语义，非错误）在显式传 `allowExitOne` 时视为成功——其余命令一律拒绝。
+     *
+     * 历史缺陷：此前 exit 1 无条件视为成功，而 `git checkout` 失败（本地修改/
+     * untracked 挡路）、`git merge` 冲突、`git stash` 失败时 git 同样 exit 1
+     * ——被吞成「假成功」（切分支报告成功但分支未切、冲突现场丢失）。
      *
      * @private
      * @async
      * @param {string} cwd - Git 命令的工作目录
      * @param {string[]} args - 传递给 git 的参数数组
+     * @param {number} timeoutMs - 超时毫秒数
+     * @param {object} [opts] - 可选行为开关
+     * @param {boolean} [opts.allowExitOne] - 允许 exit 1 视为成功（仅 diff 类调用使用）
      * @returns {Promise<string>} git 命令的标准输出内容
-     * @throws {Error} 命令执行失败时抛出异常，包含 stderr 或退出码信息
+     * @throws {Error} 命令执行失败时抛出异常，包含 stderr（真实 git 错误文案）或退出码信息
      */
-    private execGit(cwd: string, args: string[], timeoutMs: number = GIT_TIMEOUT_MS): Promise<string> {
+    private execGit(cwd: string, args: string[], timeoutMs: number = GIT_TIMEOUT_MS, opts?: {allowExitOne?: boolean}): Promise<string> {
         return new Promise((resolve, reject) => {
             const child = spawn('git', args, {cwd, stdio: ['ignore', 'pipe', 'pipe']});
             let stdout = '';
@@ -908,9 +932,16 @@ export class WorkspaceService {
             });
             child.on('close', (code) => {
                 cleanup();
-                // code=0: 命令执行成功; code=1: diff 命令检测到差异（非错误）
-                if (code === 0 || code === 1) resolve(stdout);
-                else reject(new Error(stderr.trim() || `git ${args.join(' ')} exited with code ${code}`));
+                // code=0: 命令执行成功；code=1: 仅 diff 类（显式 allowExitOne）视为成功。
+                // checkout/merge/stash 失败时 git 同样 exit 1——必须按失败处理（带 stderr）
+                if (code === 0 || (code === 1 && opts?.allowExitOne)) resolve(stdout);
+                // 错误消息：stderr 优先；为空时附 stdout 尾部——merge/stash pop 冲突的
+                // CONFLICT 详情输出在 stdout（stderr 空），不带就丢失冲突现场解析依据
+                else reject(new Error(
+                    stderr.trim()
+                    || stdout.trim().slice(-2000)
+                    || `git ${args.join(' ')} exited with code ${code}`,
+                ));
             });
             child.on('error', (err) => {
                 cleanup();

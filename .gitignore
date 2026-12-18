@@ -36,3 +36,7 @@ coverage/
 # Temp files
 *.tmp
 .playwright-mcp/
+
+# IDE 会话与误生成的 Windows 保留名文件
+.openidea/
+nul

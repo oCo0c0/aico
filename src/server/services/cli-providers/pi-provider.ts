@@ -70,11 +70,11 @@ const PI_AGENT_DIR_ENV = 'PI_CODING_AGENT_DIR';
 /** CLI 侧凭据文件（仅在「应用未配置任何 pi:* 记录」时一次性镜像，之后不再读） */
 const CLI_AUTH_FILE = path.join(os.homedir(), '.pi', 'agent', 'auth.json');
 
-/** 读取 CLI 侧 auth.json（容错：缺失/损坏返回空对象） */
-function readCliAuth(): Record<string, unknown> {
+/** 读取指定 auth.json（容错：缺失/损坏返回空对象） */
+function readAuthFile(file: string): Record<string, unknown> {
     try {
-        if (!existsSync(CLI_AUTH_FILE)) return {};
-        const parsed = JSON.parse(readFileSync(CLI_AUTH_FILE, 'utf-8'));
+        if (!existsSync(file)) return {};
+        const parsed = JSON.parse(readFileSync(file, 'utf-8'));
         return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
     } catch {
         return {};
@@ -84,47 +84,66 @@ function readCliAuth(): Record<string, unknown> {
 /**
  * 同步隔离目录里的 auth.json —— pi 子进程的唯一凭据来源。
  *
- * - 应用有启用的 `pi:*` 记录 → **以应用配置为准**写入（模型供应商页改完立刻生效，不再有旧快照）
- * - 应用没有任何记录 → 镜像 CLI 的 auth.json（保留「没在应用里配过就跟随 CLI」的行为）
+ * 合并策略（修复「二选一」丢凭据）：
+ * - CLI auth.json 打底**原样保留**（OAuth 等非 api_key 条目一并透传）——
+ *   用户经 `pi /login` 配置、应用里没有对应 `pi:*` 记录的供应商（如 google）
+ *   凭据不再因应用存在其它记录而丢失（曾导致 `No API key found for google`）
+ * - 应用启用的 `pi:*` 记录覆盖同名条目（应用里改 key 立即生效，原语义不变）
+ * - 应用禁用的 `pi:*` 记录遮蔽删除同名 CLI 条目（禁用 = 应用侧明确不用）
+ * - 无任何 `pi:*` 记录时等价于整体镜像 CLI（保留原行为）
  *
- * @returns 本次凭据来源，便于日志定位
+ * @param options.agentDir - 隔离 agent 目录（默认 PI_AGENT_DIR；测试注入临时目录）
+ * @param options.cliAuthFile - CLI 侧 auth.json 路径（默认 CLI_AUTH_FILE；测试注入）
+ * @returns 凭据来源（app=有应用记录参与合并 / cli=纯镜像 / empty）、文件路径、合并后的 provider 列表
  */
-export function syncIsolatedPiAuth(): { source: 'app' | 'cli' | 'empty'; file: string } {
-    const file = path.join(PI_AGENT_DIR, 'auth.json');
+export function syncIsolatedPiAuth(options?: {
+    agentDir?: string;
+    cliAuthFile?: string;
+}): { source: 'app' | 'cli' | 'empty'; file: string; providers: string[] } {
+    const agentDir = options?.agentDir ?? PI_AGENT_DIR;
+    const cliAuthFile = options?.cliAuthFile ?? CLI_AUTH_FILE;
+    const file = path.join(agentDir, 'auth.json');
     // 目录创建失败要带着路径抛出：否则后续写入只会报无指向性的 ENOENT
-    if (!existsSync(PI_AGENT_DIR)) {
+    if (!existsSync(agentDir)) {
         try {
-            mkdirSync(PI_AGENT_DIR, {recursive: true});
+            mkdirSync(agentDir, {recursive: true});
         } catch (err) {
-            throw new Error(`创建 pi 凭据目录失败：${PI_AGENT_DIR}（${err instanceof Error ? err.message : String(err)}）`);
+            throw new Error(`创建 pi 凭据目录失败：${agentDir}（${err instanceof Error ? err.message : String(err)}）`);
         }
     }
 
-    let records: Array<{ id: string; apiKey?: string; env?: Record<string, string> }> = [];
-    try {
-        records = new ModelProviderStore()
-            .list()
-            .filter((r) => r.kind === 'pi' && r.enabled && r.apiKey);
-    } catch { /* 读取失败按「无记录」处理，镜像 CLI */
-    }
+    // CLI 凭据打底（原样保留条目结构）
+    const merged: Record<string, unknown> = readAuthFile(cliAuthFile);
 
-    if (records.length > 0) {
-        const auth: Record<string, unknown> = {};
-        for (const rec of records) {
+    let appCount = 0;
+    try {
+        for (const rec of new ModelProviderStore().list()) {
+            if (rec.kind !== 'pi') continue;
             const providerId = rec.id.startsWith('pi:') ? rec.id.slice(3) : rec.id;
-            auth[providerId] = {
+            if (rec.enabled === false) {
+                // 禁用记录：遮蔽 CLI 同名凭据（应用侧明确不用该供应商）
+                delete merged[providerId];
+                appCount++;
+                continue;
+            }
+            // 无 key 记录：不动 CLI 条目（记录存在但未填 key → 透传 CLI，若有）
+            if (!rec.apiKey) continue;
+            merged[providerId] = {
                 type: 'api_key',
                 key: rec.apiKey,
                 ...(rec.env && Object.keys(rec.env).length > 0 ? {env: rec.env} : {}),
             };
+            appCount++;
         }
-        writeFileSync(file, JSON.stringify(auth, null, 2), 'utf-8');
-        return {source: 'app', file};
+    } catch { /* 读取失败按「无记录」处理，CLI 镜像 */
     }
 
-    const cliAuth = readCliAuth();
-    writeFileSync(file, JSON.stringify(cliAuth, null, 2), 'utf-8');
-    return {source: Object.keys(cliAuth).length > 0 ? 'cli' : 'empty', file};
+    writeFileSync(file, JSON.stringify(merged, null, 2), 'utf-8');
+    const providers = Object.keys(merged);
+    const source: 'app' | 'cli' | 'empty' = appCount > 0
+        ? 'app'
+        : providers.length > 0 ? 'cli' : 'empty';
+    return {source, file, providers};
 }
 
 /**

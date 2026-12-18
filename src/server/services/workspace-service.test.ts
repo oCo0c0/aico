@@ -354,4 +354,117 @@ describe('WorkspaceService', () => {
         });
     });
 
+    describe('git checkout 冲突链路（execGit exit-1 假成功修复）', () => {
+        let workDir: string;
+
+        /** 在工作区执行 git（失败抛含 stderr 的错误） */
+        const git = (args: string[], cwd: string = workDir): string => {
+            const {execSync} = require('child_process');
+            const quoted = args.map((a) => (/^[A-Za-z0-9@{}./_-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`));
+            try {
+                return execSync(`git ${quoted.join(' ')}`, {cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']});
+            } catch (e) {
+                const err = e as {stderr?: Buffer; message?: string};
+                throw new Error(`git ${args.join(' ')} failed: ${err.stderr?.toString() || err.message}`);
+            }
+        };
+
+        /** 构造：main + side 两分支，side 改 f.txt + 新增 new.txt；工作区在 main */
+        const setup = (): void => {
+            workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-git-co-'));
+            git(['init', '-q', '-b', 'main']);
+            git(['config', 'user.email', 't@t.com']);
+            git(['config', 'user.name', 't']);
+            fs.writeFileSync(path.join(workDir, 'f.txt'), 'base');
+            git(['add', 'f.txt']);
+            git(['commit', '-m', 'base']);
+            git(['checkout', '-q', '-b', 'side']);
+            fs.writeFileSync(path.join(workDir, 'f.txt'), 'side-edit');
+            fs.writeFileSync(path.join(workDir, 'new.txt'), 'side-new');
+            git(['add', '.']);
+            git(['commit', '-m', 'side edits f.txt + adds new.txt']);
+            git(['checkout', '-q', 'main']);
+        };
+
+        afterEach(() => {
+            if (workDir) fs.rmSync(workDir, {recursive: true, force: true});
+        });
+
+        it('checkout 失败（tracked 挡路）：success=false + conflicts 精确列挡路文件（旧代码假成功）', async () => {
+            setup();
+            // 工作区改 f.txt 同一行（不可 carry）
+            fs.writeFileSync(path.join(workDir, 'f.txt'), 'main-local-edit');
+
+            const result = await service.gitCheckout(workDir, 'side');
+            // 旧缺陷：exit 1 被 execGit 吞掉 → success:true 但分支未切
+            expect(result.success).toBe(false);
+            expect(result.conflicts).toContain('f.txt');
+            // 分支应仍在 main（切换真实失败）
+            expect(git(['branch', '--show-current']).trim()).toBe('main');
+        });
+
+        it('checkout 失败（untracked 挡路）：conflicts 列出挡路的 untracked 文件（弹冲突弹层而非笼统报错）', async () => {
+            setup();
+            // 仅制造 untracked 挡路（无 tracked 修改）
+            fs.writeFileSync(path.join(workDir, 'new.txt'), 'blocking');
+
+            const result = await service.gitCheckout(workDir, 'side');
+            expect(result.success).toBe(false);
+            expect(result.conflicts).toContain('new.txt');
+        });
+
+        it('Stash & Switch 链路：stash 含 untracked（-u）→ 挡路全收走 → checkout 成功', async () => {
+            setup();
+            fs.writeFileSync(path.join(workDir, 'f.txt'), 'main-local-edit');
+            fs.writeFileSync(path.join(workDir, 'new.txt'), 'blocking');
+
+            const stash = await service.gitStash(workDir, 'auto-stash before side');
+            expect(stash.success).toBe(true);
+            const checkout = await service.gitCheckout(workDir, 'side');
+            // 旧缺陷：stash 默认不含 untracked → new.txt 仍挡路 → checkout 假成功（分支未切）
+            expect(checkout.success).toBe(true);
+            expect(git(['branch', '--show-current']).trim()).toBe('side');
+            // untracked 也进了 stash（可恢复，不丢失）：切回 main 后 pop 能找回
+            //（注：stash show --name-only 不含 untracked 部分，它存于 stash^3，故用 pop 验证）
+            git(['checkout', '-q', 'main']);
+            git(['stash', 'pop']);
+            expect(fs.existsSync(path.join(workDir, 'new.txt'))).toBe(true);
+            expect(fs.readFileSync(path.join(workDir, 'f.txt'), 'utf8')).toContain('main-local-edit');
+        });
+
+        it('Discard & Switch 链路：checkout -f 越过 tracked+untracked 挡路', async () => {
+            setup();
+            fs.writeFileSync(path.join(workDir, 'f.txt'), 'main-local-edit');
+            fs.writeFileSync(path.join(workDir, 'new.txt'), 'blocking');
+
+            const result = await service.gitCheckoutForce(workDir, 'side');
+            expect(result.success).toBe(true);
+            expect(git(['branch', '--show-current']).trim()).toBe('side');
+            // -f 对齐目标分支：挡路内容被覆盖
+            expect(fs.readFileSync(path.join(workDir, 'new.txt'), 'utf8')).toBe('side-new');
+        });
+
+        it('merge 冲突：exit 1 落入 catch，CONFLICT（stdout）解析出冲突列表（旧代码假成功）', async () => {
+            setup();
+            // main 与 side 都改了 f.txt（制造 merge 冲突）
+            fs.writeFileSync(path.join(workDir, 'f.txt'), 'main-edit');
+            git(['commit', '-am', 'main edits f.txt']);
+
+            const result = await service.gitMergeBranch(workDir, 'side');
+            // 旧缺陷：merge 冲突 exit 1 被吞 → success:true 且拿不到冲突列表
+            expect(result.success).toBe(false);
+            expect(result.conflicts).toContain('f.txt');
+            // 收尾：abort 恢复现场，避免影响后续用例
+            git(['merge', '--abort']);
+        });
+
+        it('diff 仍正常：有差异时 exit 1 经 allowExitOne 返回 diff 文本', async () => {
+            setup();
+            fs.writeFileSync(path.join(workDir, 'f.txt'), 'main-local-edit');
+
+            const result = await service.gitDiff(workDir, 'f.txt');
+            expect(result.additions + result.deletions).toBeGreaterThan(0);
+        });
+    });
+
 });

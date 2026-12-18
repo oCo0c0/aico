@@ -14,9 +14,26 @@
  */
 
 import {describe, it, expect, vi} from 'vitest';
-import {PiProvider, piSessionDir} from './pi-provider.js';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'fs';
+import {tmpdir} from 'os';
+import path from 'path';
+import {PiProvider, piSessionDir, syncIsolatedPiAuth} from './pi-provider.js';
 import type {PiRpcHooks, PiRpcSpawnOptions} from './pi-rpc-process.js';
 import adwPlatformExtension from '../../../../resources/pi-extensions/adw-platform.js';
+import type {ModelProviderRecord} from '../model-provider-types.js';
+
+/**
+ * 应用侧 models.json 记录桩（供 syncIsolatedPiAuth 合并语义测试注入）。
+ * vi.mock 工厂不能引用未 hoisted 的模块级变量，统一走 vi.hoisted 容器。
+ */
+const appRecords = vi.hoisted(() => ({list: [] as Array<Record<string, unknown>>}));
+vi.mock('../model-provider-store.js', () => ({
+    ModelProviderStore: class {
+        list() {
+            return appRecords.list as ModelProviderRecord[];
+        }
+    },
+}));
 
 /** 假 RPC 进程：记录命令、可编程应答、可注入事件 */
 class FakeRpc {
@@ -539,6 +556,109 @@ describe('piSessionDir', () => {
         const b = piSessionDir('D:/py_workspace/aico');
         expect(a).not.toBe(b);
         expect(a.length).toBeGreaterThan(0);
+    });
+});
+
+/**
+ * syncIsolatedPiAuth 合并语义（用户报告：CLI `pi /login` 配置 google 后，
+ * 应用里发消息报 `No API key found for google`）。
+ * 根因：旧策略「有应用 pi:* 记录就整体覆盖隔离 auth.json」—— CLI 配置的
+ * 供应商凭据被丢弃；修复后为「CLI 打底 + 应用记录覆盖 + 禁用遮蔽」。
+ */
+describe('syncIsolatedPiAuth（合并语义）', () => {
+    let dir: string;
+    let cliAuthFile: string;
+    let agentDir: string;
+
+    beforeEach(() => {
+        dir = mkdtempSync(path.join(tmpdir(), 'pi-auth-merge-'));
+        cliAuthFile = path.join(dir, 'cli-auth.json');
+        agentDir = path.join(dir, 'agent');
+        appRecords.list = [];
+    });
+
+    afterEach(() => {
+        rmSync(dir, {recursive: true, force: true});
+    });
+
+    it('应用记录与 CLI 凭据合并：CLI 独有 provider 保留、应用记录覆盖同名', () => {
+        writeFileSync(cliAuthFile, JSON.stringify({
+            google: {type: 'api_key', key: 'cli-google-key'},
+            deepseek: {type: 'api_key', key: 'cli-deepseek-key'},
+        }));
+        appRecords.list = [
+            {id: 'pi:deepseek', kind: 'pi', enabled: true, apiKey: 'app-deepseek-key'},
+        ];
+
+        const result = syncIsolatedPiAuth({agentDir, cliAuthFile});
+
+        const written = JSON.parse(readFileSync(result.file, 'utf-8')) as Record<string, {type: string; key: string}>;
+        // CLI 独有的 google 保留（修复目标：不再被应用记录整体覆盖丢失）
+        expect(written.google).toEqual({type: 'api_key', key: 'cli-google-key'});
+        // 应用记录覆盖同名 deepseek（应用里改 key 立即生效，原语义不变）
+        expect(written.deepseek).toEqual({type: 'api_key', key: 'app-deepseek-key'});
+        expect(result.source).toBe('app');
+        expect(result.providers.sort()).toEqual(['deepseek', 'google']);
+    });
+
+    it('无应用记录 → 整体镜像 CLI（原行为保留，OAuth 条目原样透传）', () => {
+        writeFileSync(cliAuthFile, JSON.stringify({
+            google: {type: 'api_key', key: 'k'},
+            anthropic: {type: 'oauth', refresh_token: 't'},
+        }));
+
+        const result = syncIsolatedPiAuth({agentDir, cliAuthFile});
+
+        const written = JSON.parse(readFileSync(result.file, 'utf-8'));
+        expect(written).toEqual({
+            google: {type: 'api_key', key: 'k'},
+            anthropic: {type: 'oauth', refresh_token: 't'},
+        });
+        expect(result.source).toBe('cli');
+        expect(result.providers.sort()).toEqual(['anthropic', 'google']);
+    });
+
+    it('禁用记录遮蔽 CLI 同名凭据（应用侧明确不用）', () => {
+        writeFileSync(cliAuthFile, JSON.stringify({
+            google: {type: 'api_key', key: 'cli-google-key'},
+            deepseek: {type: 'api_key', key: 'cli-deepseek-key'},
+        }));
+        appRecords.list = [
+            {id: 'pi:google', kind: 'pi', enabled: false},
+        ];
+
+        const result = syncIsolatedPiAuth({agentDir, cliAuthFile});
+
+        const written = JSON.parse(readFileSync(result.file, 'utf-8')) as Record<string, unknown>;
+        expect(written).toEqual({deepseek: {type: 'api_key', key: 'cli-deepseek-key'}});
+        expect(result.source).toBe('app');
+    });
+
+    it('应用无 key 记录不遮蔽 CLI 凭据（记录存在但未填 key → 透传 CLI）', () => {
+        writeFileSync(cliAuthFile, JSON.stringify({
+            google: {type: 'api_key', key: 'cli-google-key'},
+        }));
+        appRecords.list = [
+            {id: 'pi:google', kind: 'pi', enabled: true}, // 无 apiKey
+        ];
+
+        const result = syncIsolatedPiAuth({agentDir, cliAuthFile});
+
+        const written = JSON.parse(readFileSync(result.file, 'utf-8'));
+        expect(written).toEqual({google: {type: 'api_key', key: 'cli-google-key'}});
+        expect(result.source).toBe('cli');
+    });
+
+    it('CLI auth 缺失/损坏 → 空打底，仅应用记录（含 env 透传）', () => {
+        appRecords.list = [
+            {id: 'pi:google', kind: 'pi', enabled: true, apiKey: 'app-key', env: {A: 'B'}},
+        ];
+
+        const result = syncIsolatedPiAuth({agentDir, cliAuthFile: path.join(dir, 'nope.json')});
+
+        const written = JSON.parse(readFileSync(result.file, 'utf-8'));
+        expect(written).toEqual({google: {type: 'api_key', key: 'app-key', env: {A: 'B'}}});
+        expect(result.source).toBe('app');
     });
 });
 
