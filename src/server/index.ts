@@ -368,8 +368,13 @@ export async function createServer(port: number): Promise<http.Server> {
     // WS 握手走 http.Server 的 upgrade 事件，Express 中间件拦不到——必须在握手处校验：
     // 1) Origin 白名单防跨站 WebSocket 劫持（CSWSH：恶意网页连本地 ws 窃听广播）；
     // 2) apiKey 补齐（配置了 auth.apiKey 时 /api 受面保护而 /ws 裸奔）
-    const isAllowedWsOrigin = (origin: string | undefined): boolean => {
+    const isAllowedWsOrigin = (origin: string | undefined, host: string | undefined): boolean => {
         if (!origin) return true; // Electron / CLI / 非浏览器客户端无 Origin
+        // 同源直接放行：浏览器对 WS 握手总是带 Origin（即使同源），而同源请求本就不受 CORS 管控——
+        // 0.0.0.0 监听时从局域网 IP / 自定义 hosts 访问 SPA 就是这种形态，不走 loopback 白名单
+        try {
+            if (host && new URL(origin).host === host.toLowerCase()) return true;
+        } catch { /* 非法 Origin 走下面的白名单 */ }
         if (configuredOrigin) {
             if (Array.isArray(configuredOrigin)) return configuredOrigin.includes(origin);
             return configuredOrigin === '*' || configuredOrigin === origin;

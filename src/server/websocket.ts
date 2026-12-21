@@ -50,8 +50,12 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
 export interface WebSocketSecurityOptions {
     /** 配置了 config.auth.apiKey 时，握手必须携带 x-api-key 头或 ?apiKey= 查询参数 */
     apiKey?: string;
-    /** Origin 白名单校验函数（返回 false 时拒绝握手） */
-    isAllowedOrigin?: (origin: string | undefined) => boolean;
+    /**
+     * Origin 白名单校验函数（返回 false 时拒绝握手）
+     * @param origin - 握手的 Origin 头（非浏览器客户端可能缺失）
+     * @param host - 握手的 Host 头（供调用方做同源判定：同源请求应直接放行）
+     */
+    isAllowedOrigin?: (origin: string | undefined, host: string | undefined) => boolean;
 }
 
 /** 常量时间字符串比较（防 API Key 时序攻击） */
@@ -89,7 +93,7 @@ export function setupWebSocket(server: http.Server, security?: WebSocketSecurity
         }
 
         // 1. Origin 校验（防跨站 WebSocket 劫持 CSWSH）
-        if (security?.isAllowedOrigin && !security.isAllowedOrigin(req.headers.origin)) {
+        if (security?.isAllowedOrigin && !security.isAllowedOrigin(req.headers.origin, req.headers.host)) {
             rejectUpgrade(socket, '403 Forbidden');
             return;
         }

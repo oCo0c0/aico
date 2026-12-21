@@ -51,8 +51,16 @@ function tryConnect(port: number, opts: {origin?: string; path?: string; headers
     });
 }
 
-const LOOPBACK_ONLY: WebSocketSecurityOptions['isAllowedOrigin'] = (origin) =>
-    !origin || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+/**
+ * 测试用 Origin 校验（与 index.ts 同款语义）：同源放行 → 无 Origin 放行 → loopback 白名单
+ */
+const LOOPBACK_ONLY: WebSocketSecurityOptions['isAllowedOrigin'] = (origin, host) => {
+    if (!origin) return true;
+    try {
+        if (host && new URL(origin).host === host.toLowerCase()) return true;
+    } catch { /* fall through */ }
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+};
 
 describe('WebSocket 握手鉴权', () => {
     let closer: (() => Promise<void>) | undefined;
@@ -92,6 +100,16 @@ describe('WebSocket 握手鉴权', () => {
         const {port, close} = await startServer({isAllowedOrigin: LOOPBACK_ONLY});
         closer = close;
         expect(await tryConnect(port, {origin: 'https://evil.example.com'})).toBe('error:403');
+    });
+
+    it('同源放行：0.0.0.0 监听时从局域网 IP / 自定义 hosts 访问 SPA（非 loopback 但 Origin.host == Host）→ 放行', async () => {
+        const {port, close} = await startServer({isAllowedOrigin: LOOPBACK_ONLY});
+        closer = close;
+        // 模拟从 http://aico.local:port 访问：Host 与 Origin 同源，不在 loopback 白名单
+        expect(await tryConnect(port, {origin: `http://aico.local:${port}`, headers: {host: `aico.local:${port}`}})).toBe('open');
+        expect(await tryConnect(port, {origin: `http://192.168.1.5:${port}`, headers: {host: `192.168.1.5:${port}`}})).toBe('open');
+        // 对照：同 Host 但跨站 Origin 仍拒绝（同源判定不会放过 CSWSH）
+        expect(await tryConnect(port, {origin: 'https://evil.example', headers: {host: `aico.local:${port}`}})).toBe('error:403');
     });
 
     it('配置 apiKey：缺失 / 错误 → 401；正确（x-api-key 头或 ?apiKey=）→ 放行', async () => {
