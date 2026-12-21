@@ -42,12 +42,18 @@ describe('McpGateway', () => {
         expect(gateway.asClaudeMcpServers()).toBeUndefined();
     });
 
-    it('设置 endpoint 后返回 HTTP 挂载配置', () => {
+    it('设置 endpoint 后返回 HTTP 挂载配置（始终带 x-aico-client CSRF 标识头）', () => {
         const gateway = new McpGateway(emptyRegistry());
         gateway.setEndpoint('http://127.0.0.1:3777/api/mcp');
         expect(gateway.asClaudeMcpServers()).toEqual({
-            [PLATFORM_MCP_SERVER_NAME]: {type: 'http', url: 'http://127.0.0.1:3777/api/mcp'},
+            [PLATFORM_MCP_SERVER_NAME]: {type: 'http', url: 'http://127.0.0.1:3777/api/mcp', headers: {'x-aico-client': '1'}},
         });
+    });
+
+    it('配置 apiKey 时 headers 同时带 x-api-key 与 x-aico-client', () => {
+        const gateway = new McpGateway(emptyRegistry());
+        gateway.setEndpoint('http://127.0.0.1:3777/api/mcp', 'secret');
+        expect(gateway.asClaudeMcpServers()?.[PLATFORM_MCP_SERVER_NAME].headers).toEqual({'x-aico-client': '1', 'x-api-key': 'secret'});
     });
 
     it('servers 白名单以 query 追加，兼容已带 query 的 endpoint', () => {

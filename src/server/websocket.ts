@@ -12,6 +12,7 @@
 
 import {WebSocketServer, WebSocket} from 'ws';
 import http from 'http';
+import crypto from 'crypto';
 import {eventBus} from './event-bus.js';
 
 /** WebSocket 消息格式 */
@@ -34,14 +35,83 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
 /**
  * 初始化 WebSocket 服务
  *
- * 创建 WebSocketServer 并绑定到 HTTP 服务器，监听 /ws 路径。
- * 自动处理客户端连接、消息解析、连接错误与死连接回收（心跳）。
+ * 以 noServer 模式创建 WebSocketServer，在 http.Server 的 upgrade 事件中显式校验：
+ * 1. 路径必须为 /ws；
+ * 2. Origin 白名单（防跨站 WebSocket 劫持 CSWSH：恶意网页连本地 ws 窃听广播）；
+ * 3. apiKey（补齐 Express 中间件无法拦截 WS upgrade 的缺口；常量时间比较防时序攻击）。
+ * 校验通过才 handleUpgrade。自动处理连接、消息解析、错误与死连接回收（心跳）。
  *
  * @param server - HTTP 服务器实例
+ * @param security - 握手安全选项（Origin 校验函数 + apiKey）
  * @returns 初始化后的 WebSocketServer 实例
  */
-export function setupWebSocket(server: http.Server): WebSocketServer {
-    wss = new WebSocketServer({server, path: '/ws'});
+
+/** WebSocket 握手安全选项 */
+export interface WebSocketSecurityOptions {
+    /** 配置了 config.auth.apiKey 时，握手必须携带 x-api-key 头或 ?apiKey= 查询参数 */
+    apiKey?: string;
+    /** Origin 白名单校验函数（返回 false 时拒绝握手） */
+    isAllowedOrigin?: (origin: string | undefined) => boolean;
+}
+
+/** 常量时间字符串比较（防 API Key 时序攻击） */
+function timingSafeEqualStr(a: string, b: string): boolean {
+    const bufA = Buffer.from(a, 'utf-8');
+    const bufB = Buffer.from(b, 'utf-8');
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/** 拒绝握手：写一行 HTTP 错误响应后关闭 socket */
+function rejectUpgrade(socket: import('stream').Duplex, statusLine: string): void {
+    try {
+        socket.write(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\n\r\n`);
+    } catch { /* socket 可能已关闭 */ }
+    socket.destroy();
+}
+
+export function setupWebSocket(server: http.Server, security?: WebSocketSecurityOptions): WebSocketServer {
+    wss = new WebSocketServer({noServer: true});
+
+    server.on('upgrade', (req, socket, head) => {
+        let pathname: string;
+        try {
+            pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+        } catch {
+            socket.destroy();
+            return;
+        }
+        if (pathname !== '/ws') {
+            // 非 /ws 的 upgrade：本模块不处理。注意必须自己销毁 socket——注册了 upgrade
+            // 监听者后 http.Server 不再走「无监听则自动销毁」的默认路径，不销毁会悬挂连接
+            socket.destroy();
+            return;
+        }
+
+        // 1. Origin 校验（防跨站 WebSocket 劫持 CSWSH）
+        if (security?.isAllowedOrigin && !security.isAllowedOrigin(req.headers.origin)) {
+            rejectUpgrade(socket, '403 Forbidden');
+            return;
+        }
+
+        // 2. API Key 鉴权（补齐 Express 中间件无法拦截 WS upgrade 的漏洞）
+        if (security?.apiKey) {
+            let apiKey = '';
+            try {
+                apiKey = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('apiKey') ?? '';
+            } catch { /* 上面已校验过 URL 合法性 */ }
+            const headerKey = req.headers['x-api-key'];
+            const provided = (typeof headerKey === 'string' ? headerKey : undefined) ?? apiKey;
+            if (!provided || !timingSafeEqualStr(provided, security.apiKey)) {
+                rejectUpgrade(socket, '401 Unauthorized');
+                return;
+            }
+        }
+
+        wss!.handleUpgrade(req, socket, head, (ws) => {
+            wss!.emit('connection', ws, req);
+        });
+    });
 
     wss.on('connection', (ws) => {
         (ws as WebSocket & {isAlive?: boolean}).isAlive = true;

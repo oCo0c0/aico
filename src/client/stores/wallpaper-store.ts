@@ -22,6 +22,7 @@ import {
     type WallpaperSettingsPatch,
 } from '../types/wallpaper';
 import {generateThumb, videoErrorText} from '../lib/wallpaper-media';
+import {apiFetch} from '../api';
 
 /** localStorage 缓存键（服务端合并前的秒开回显） */
 const CACHE_KEY = 'ai-workbench-wallpaper-settings';
@@ -98,7 +99,7 @@ function schedulePersist(settings: WallpaperSettings): void {
         pendingSettings = null;
         if (!payload) return;
         try {
-            await fetch('/api/wallpapers/settings', {
+            await apiFetch('/api/wallpapers/settings', {
                 method: 'PUT',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify(payload),
@@ -202,8 +203,8 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
         // 2. 服务端事实源合并（服务端为准）
         try {
             const [settingsRes, listRes] = await Promise.all([
-                fetch('/api/wallpapers/settings').then(async (r) => (r.ok ? r.json() : null)),
-                fetch('/api/wallpapers').then(async (r) => (r.ok ? r.json() : null)),
+                apiFetch('/api/wallpapers/settings').then(async (r) => (r.ok ? r.json() : null)),
+                apiFetch('/api/wallpapers').then(async (r) => (r.ok ? r.json() : null)),
             ]);
             const merged = mergeWallpaperSettings(defaultWallpaperSettings(), settingsRes ?? {});
             applyEffects(merged);
@@ -248,7 +249,7 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
 
     refreshList: async () => {
         try {
-            const res = await fetch('/api/wallpapers').then(r => r.json());
+            const res = await apiFetch('/api/wallpapers').then(r => r.json());
             set({list: (res?.wallpapers ?? []) as WallpaperMeta[], listLoaded: true});
         } catch { /* 保留旧清单 */ }
     },
@@ -288,7 +289,7 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
             // 1. 缩略图先行生成（与上传并行会抢编解码资源，串行更稳）
             const thumb = await generateThumb(file);
             // 2. 原始字节流上传
-            const res = await fetch(`/api/wallpapers/upload?title=${encodeURIComponent(file.name)}`, {
+            const res = await apiFetch(`/api/wallpapers/upload?title=${encodeURIComponent(file.name)}`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/octet-stream',
@@ -301,7 +302,7 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
             const meta = data.wallpaper as WallpaperMeta;
             // 3. 缩略图落服务端（失败不回滚上传 —— 播放不受影响）
             if (thumb) {
-                await fetch(`/api/wallpapers/${meta.id}/thumb`, {
+                await apiFetch(`/api/wallpapers/${meta.id}/thumb`, {
                     method: 'PUT',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({dataUrl: thumb}),
@@ -321,7 +322,7 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
 
     setHidden: async (id, hidden) => {
         try {
-            await fetch(`/api/wallpapers/${id}`, {
+            await apiFetch(`/api/wallpapers/${id}`, {
                 method: 'PATCH',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({hidden}),
@@ -332,7 +333,7 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
 
     remove: async (id) => {
         try {
-            await fetch(`/api/wallpapers/${id}`, {method: 'DELETE'});
+            await apiFetch(`/api/wallpapers/${id}`, {method: 'DELETE'});
             // 删除的是当前壁纸：先清除选中（服务端 settings.selectedId 也要清）
             if (get().settings.selectedId === id) get().select(null);
             await get().refreshList();

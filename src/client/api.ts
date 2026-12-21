@@ -41,6 +41,20 @@ export interface ApiOptions {
     signal?: AbortSignal;
 }
 
+/**
+ * 带 CSRF 防护头的 fetch（所有 /api 写请求的唯一入口）
+ *
+ * 服务端要求 /api 下的非安全方法携带自定义头 X-Aico-Client：自定义头使跨站请求必经
+ * preflight，而 CORS 不为非白名单来源放行，恶意网页便无法伪造写请求。
+ * 读请求也统一带上（无副作用，避免调用方区分）。
+ * 自动合并调用方传入的 headers（同大小写不敏感覆盖），其他 init 原样透传。
+ */
+export function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    if (!headers.has('X-Aico-Client')) headers.set('X-Aico-Client', '1');
+    return fetch(input, {...init, headers});
+}
+
 /** 组合 query init 与本次请求的 signal */
 function mergeInit(init: RequestInit, options?: ApiOptions): RequestInit {
     return options?.signal ? {...init, signal: options.signal} : init;
@@ -55,7 +69,7 @@ function mergeInit(init: RequestInit, options?: ApiOptions): RequestInit {
  * @throws 当 HTTP 状态码非 2xx 时抛出 ApiError
  */
 export async function apiGet<T>(path: string, options?: ApiOptions): Promise<T> {
-    const res = await fetch(`${API_BASE}${path}`, mergeInit({}, options));
+    const res = await apiFetch(`${API_BASE}${path}`, mergeInit({}, options));
     if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
     return res.json();
 }
@@ -70,7 +84,7 @@ export async function apiGet<T>(path: string, options?: ApiOptions): Promise<T> 
  * @throws 当 HTTP 状态码非 2xx 时抛出 ApiError
  */
 export async function apiPost<T>(path: string, body?: unknown, options?: ApiOptions): Promise<T> {
-    const res = await fetch(`${API_BASE}${path}`, mergeInit({
+    const res = await apiFetch(`${API_BASE}${path}`, mergeInit({
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: body ? JSON.stringify(body) : undefined,
@@ -88,7 +102,7 @@ export async function apiPost<T>(path: string, body?: unknown, options?: ApiOpti
  * @throws 当 HTTP 状态码非 2xx 时抛出 ApiError
  */
 export async function apiPostForm<T>(path: string, form: FormData): Promise<T> {
-    const res = await fetch(`${API_BASE}${path}`, {method: 'POST', body: form});
+    const res = await apiFetch(`${API_BASE}${path}`, {method: 'POST', body: form});
     if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
     return res.json();
 }
@@ -103,7 +117,7 @@ export async function apiPostForm<T>(path: string, form: FormData): Promise<T> {
  * @throws 当 HTTP 状态码非 2xx 时抛出 ApiError
  */
 export async function apiPut<T>(path: string, body: unknown, options?: ApiOptions): Promise<T> {
-    const res = await fetch(`${API_BASE}${path}`, mergeInit({
+    const res = await apiFetch(`${API_BASE}${path}`, mergeInit({
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(body),
@@ -119,7 +133,7 @@ export async function apiPut<T>(path: string, body: unknown, options?: ApiOption
  * @throws 当 HTTP 状态码非 2xx 时抛出 ApiError
  */
 export async function apiDelete<T>(path: string, options?: ApiOptions): Promise<T> {
-    const res = await fetch(`${API_BASE}${path}`, mergeInit({method: 'DELETE'}, options));
+    const res = await apiFetch(`${API_BASE}${path}`, mergeInit({method: 'DELETE'}, options));
     if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
     return res.json();
 }
@@ -134,7 +148,7 @@ export async function apiDelete<T>(path: string, options?: ApiOptions): Promise<
  * @returns 用户选择的文件夹路径；若用户取消选择则返回 null
  */
 export async function pickFolder(title?: string): Promise<string | null> {
-    const res = await fetch('/api/workspace/pick', {
+    const res = await apiFetch('/api/workspace/pick', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({title: title || 'Select Folder'}),

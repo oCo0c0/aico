@@ -498,9 +498,9 @@ export class OpenAICompatProvider implements CLIProvider {
         }
     }
 
-    /** 平台面请求头（x-api-key 认证） */
+    /** 平台面请求头（x-api-key 认证 + x-aico-client CSRF 标识：服务端要求 /api 写请求带此头） */
     private platformHeaders(apiKey?: string): Record<string, string> {
-        const headers: Record<string, string> = {};
+        const headers: Record<string, string> = {'x-aico-client': '1'};
         if (apiKey) headers['x-api-key'] = apiKey;
         return headers;
     }

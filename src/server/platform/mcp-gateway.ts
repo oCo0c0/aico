@@ -390,7 +390,11 @@ export class McpGateway {
             [PLATFORM_MCP_SERVER_NAME]: {
                 type: 'http',
                 url,
-                ...(this.endpointApiKey ? {headers: {'x-api-key': this.endpointApiKey}} : {}),
+                // x-aico-client：服务端 CSRF 中间件要求 /api 写请求带此自定义头（引擎经 SDK 打 POST /api/mcp）
+                headers: {
+                    'x-aico-client': '1',
+                    ...(this.endpointApiKey ? {'x-api-key': this.endpointApiKey} : {}),
+                },
             },
         };
     }

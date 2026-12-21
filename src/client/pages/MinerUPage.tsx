@@ -12,6 +12,7 @@ import {useGuide} from '../guides/useGuide';
 import {cn} from '../lib/utils';
 import {Button} from '../components/ui/button';
 import {Card, CardContent, CardHeader, CardTitle} from '../components/ui/card';
+import {apiFetch} from '../api';
 import {MarkdownContent} from '../components/MarkdownContent';
 import {
     Upload,
@@ -238,7 +239,7 @@ export default function MinerUPage() {
             setPhase('submitting');
             setStatusText(t('mineru.statusSubmitting'));
 
-            const submitRes = await fetch(`${API_BASE}/mineru/tasks`, {method: 'POST', body: formData});
+            const submitRes = await apiFetch(`${API_BASE}/mineru/tasks`, {method: 'POST', body: formData});
             if (!submitRes.ok) {
                 const errData = await submitRes.json().catch(() => ({message: t('mineru.errorSubmitFailed')}));
                 throw new Error(errData.message || t('mineru.errorSubmitTaskFailed'));
@@ -255,7 +256,7 @@ export default function MinerUPage() {
             pollRef.current = setInterval(async () => {
                 if (!isPageActive()) return; // 非活跃页/隐藏标签页跳过本轮
                 try {
-                    const statusRes = await fetch(`${API_BASE}/mineru/tasks/${taskId}`);
+                    const statusRes = await apiFetch(`${API_BASE}/mineru/tasks/${taskId}`);
                     const statusData = await statusRes.json();
                     const st = (statusData.status || '').toLowerCase();
 
@@ -265,7 +266,7 @@ export default function MinerUPage() {
                         setStatusText(t('mineru.statusDownloading'));
 
                         try {
-                            const resultRes = await fetch(`${API_BASE}/mineru/tasks/${taskId}/result`);
+                            const resultRes = await apiFetch(`${API_BASE}/mineru/tasks/${taskId}/result`);
                             const resultData = await resultRes.json();
                             if (timerRef.current) clearInterval(timerRef.current);
                             setParseResult(resultData);

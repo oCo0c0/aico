@@ -16,7 +16,7 @@
 
 import {create} from 'zustand';
 import type {AgentExecutionSummary} from '../types/agent-types';
-import {apiGet, apiPut} from '../api';
+import {apiGet, apiPut, apiFetch} from '../api';
 import {applyAccent, applyCodeTheme, applyFontColorPatch, applyGlassColor, CODE_THEME_PRESETS, type AccentPair} from '../lib/appearance';
 
 // === 数据模型接口定义 ===
@@ -1295,7 +1295,7 @@ export const useAppStore = create<AppState>((set, get) => {
         fetchModelConfig: async () => {
             set((state) => ({cliProvider: {...state.cliProvider, loading: true}}));
             try {
-                const response = await fetch('/api/system/model-config');
+                const response = await apiFetch('/api/system/model-config');
                 if (!response.ok) throw new Error('Failed to fetch model config');
                 const data = await response.json() as {
                     activeProvider?: string;
@@ -1325,7 +1325,7 @@ export const useAppStore = create<AppState>((set, get) => {
         saveModelConfig: async (provider, config) => {
             set((state) => ({cliProvider: {...state.cliProvider, saving: true}}));
             try {
-                const response = await fetch('/api/system/model-config', {
+                const response = await apiFetch('/api/system/model-config', {
                     method: 'PUT',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({models: {[provider]: config}}),
@@ -1352,7 +1352,7 @@ export const useAppStore = create<AppState>((set, get) => {
         saveModelRouting: async (routing) => {
             set((state) => ({cliProvider: {...state.cliProvider, saving: true}}));
             try {
-                const response = await fetch('/api/system/model-config', {
+                const response = await apiFetch('/api/system/model-config', {
                     method: 'PUT',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({routing}),
@@ -1425,7 +1425,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
         fetchAvailableModels: async () => {
             try {
-                const response = await fetch('/api/system/available-models');
+                const response = await apiFetch('/api/system/available-models');
                 if (!response.ok) throw new Error('Failed to fetch available models');
                 const data = await response.json() as {
                     providers?: Record<string, AvailableModelsEntry>;
@@ -1688,7 +1688,7 @@ export function syncUiPreferences(): void {
     void (async () => {
         let serverHasPrefs = false;
         try {
-            const res = await fetch(PREFS_URL);
+            const res = await apiFetch(PREFS_URL);
             if (res.ok) {
                 const prefs = (await res.json()) as Record<string, unknown>;
                 if (prefs && typeof prefs === 'object' && Object.keys(prefs).length > 0) {
@@ -1701,7 +1701,7 @@ export function syncUiPreferences(): void {
         // 服务端还没有偏好（首次）：把当前本地值播种上去，后续来源即可收敛
         if (!serverHasPrefs) {
             try {
-                void fetch(PREFS_URL, {
+                void apiFetch(PREFS_URL, {
                     method: 'PUT',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify(collectPreferences(useAppStore.getState().ui)),
@@ -1716,7 +1716,7 @@ export function syncUiPreferences(): void {
             lastSyncedSnapshot = snap;
             if (prefsPutTimer) clearTimeout(prefsPutTimer);
             prefsPutTimer = setTimeout(() => {
-                void fetch(PREFS_URL, {
+                void apiFetch(PREFS_URL, {
                     method: 'PUT',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify(collectPreferences(useAppStore.getState().ui)),

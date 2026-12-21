@@ -16,7 +16,7 @@ import {onWsEvent} from '../lib/ws-events';
 import {useTranslation} from 'react-i18next';
 import {Joyride} from 'react-joyride';
 import {useGuide} from '../guides/useGuide';
-import {apiGet, apiPost, apiPut, apiDelete, ApiError} from '../api';
+import {apiGet, apiPost, apiPut, apiDelete, ApiError, apiFetch} from '../api';
 import {useAppStore} from '../stores/app-store';
 import {cn} from '../lib/utils';
 import {Badge} from '../components/ui/badge';
@@ -315,7 +315,7 @@ export default function RequirementsPage(): JSX.Element {
             for (const file of createFiles) {
                 const formData = new FormData();
                 formData.append('files', file);
-                const res = await fetch('/api/mineru/parse', {method: 'POST', body: formData});
+                const res = await apiFetch('/api/mineru/parse', {method: 'POST', body: formData});
                 if (!res.ok) continue;
                 const data = await res.json() as { results?: { markdown?: string }[] };
                 const md = data.results?.[0]?.markdown;
@@ -343,7 +343,7 @@ export default function RequirementsPage(): JSX.Element {
             for (const file of editFiles) {
                 const formData = new FormData();
                 formData.append('files', file);
-                const res = await fetch('/api/mineru/parse', {method: 'POST', body: formData});
+                const res = await apiFetch('/api/mineru/parse', {method: 'POST', body: formData});
                 if (!res.ok) continue;
                 const data = await res.json() as { results?: { markdown?: string }[] };
                 const md = data.results?.[0]?.markdown;

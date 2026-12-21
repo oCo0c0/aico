@@ -12,9 +12,11 @@
 import express from 'express';
 import cors from 'cors';
 import http from 'http';
+import crypto from 'crypto';
 import path from 'path';
 import {setupWebSocket} from './websocket.js';
 import {requestLogger} from './middleware/logger.js';
+import {csrfGuard} from './middleware/csrf-guard.js';
 import {errorHandler} from './middleware/validation.js';
 
 // 服务层
@@ -61,6 +63,7 @@ import {createChatAttachmentRoutes} from './routes/chat-attachments.js';
 import {createASRRoutes} from './routes/asr.js';
 import {createTaskRoutes} from './routes/projects.js';
 import {createAgentExecutionRoutes} from './routes/agent-execution.js';
+import {AgentExecutionStore} from './services/agent-execution-store.js';
 import {createModelProviderRoutes} from './routes/model-providers.js';
 import {createPromptsRoutes} from './routes/prompts.js';
 import {createWallpaperRoutes} from './routes/wallpapers.js';
@@ -95,12 +98,20 @@ export async function createServer(port: number): Promise<http.Server> {
         config = configService.getDefaultConfig();
     }
 
+    // 常量时间 API Key 比较（防时序侧信道）
+    const isValidApiKey = (provided: unknown): boolean => {
+        if (!config.auth?.apiKey || typeof provided !== 'string') return false;
+        const a = Buffer.from(provided, 'utf-8');
+        const b = Buffer.from(config.auth.apiKey, 'utf-8');
+        return a.length === b.length && crypto.timingSafeEqual(a, b);
+    };
+
     // 可选的 API Key 认证：仅在配置中显式设置时启用，避免默认锁定本地开发
     if (config.auth?.apiKey) {
         app.use((req, res, next) => {
             if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
                 const provided = req.headers['x-api-key'] || req.query.apiKey;
-                if (provided !== config.auth!.apiKey) {
+                if (!isValidApiKey(provided)) {
                     res.status(401).json({code: 'UNAUTHORIZED', message: 'Invalid or missing API key'});
                     return;
                 }
@@ -126,6 +137,10 @@ export async function createServer(port: number): Promise<http.Server> {
         credentials: true,
     }));
     app.use(express.json({limit: config.security?.maxRequestSize ?? '50mb'}));
+
+    // CSRF 防护（本地无 apiKey 场景的兜底）：/api 写请求必须携带自定义头 X-Aico-Client，
+    // 使得跨站写请求必经 preflight 被 CORS 拦下（见 middleware/csrf-guard）
+    app.use(csrfGuard);
 
     // 基础安全响应头
     app.use((_req, res, next) => {
@@ -218,7 +233,11 @@ export async function createServer(port: number): Promise<http.Server> {
     const attachmentStore = new AttachmentStore();
 
     // 记忆与分析子系统
-    const memoryService = new MemoryService();
+    // 记忆提炼闭环：执行终态后异步用 light 模型提炼情景记忆（注入 runner + 执行记录读取）
+    const memoryService = new MemoryService({
+        distillRunner: cliRunnerService,
+        executionReader: AgentExecutionStore.getInstance(),
+    });
     const analyticsStore = new AnalyticsStoreService();
     const analyticsService = new AnalyticsService(analyticsStore, memoryService);
 
@@ -345,8 +364,22 @@ export async function createServer(port: number): Promise<http.Server> {
     // 创建 HTTP 服务器
     const server = http.createServer(app);
 
-    // 初始化 WebSocket
-    setupWebSocket(server);
+    // 初始化 WebSocket（复用 HTTP 的 Origin 白名单与 API Key 鉴权策略）
+    // WS 握手走 http.Server 的 upgrade 事件，Express 中间件拦不到——必须在握手处校验：
+    // 1) Origin 白名单防跨站 WebSocket 劫持（CSWSH：恶意网页连本地 ws 窃听广播）；
+    // 2) apiKey 补齐（配置了 auth.apiKey 时 /api 受面保护而 /ws 裸奔）
+    const isAllowedWsOrigin = (origin: string | undefined): boolean => {
+        if (!origin) return true; // Electron / CLI / 非浏览器客户端无 Origin
+        if (configuredOrigin) {
+            if (Array.isArray(configuredOrigin)) return configuredOrigin.includes(origin);
+            return configuredOrigin === '*' || configuredOrigin === origin;
+        }
+        return isLoopbackOrigin(origin);
+    };
+    setupWebSocket(server, {
+        apiKey: config.auth?.apiKey,
+        isAllowedOrigin: isAllowedWsOrigin,
+    });
 
     // 开始监听
     const host = config.server?.host ?? '127.0.0.1';

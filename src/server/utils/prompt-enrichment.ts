@@ -4,12 +4,12 @@
  *
  * 将记忆系统的上下文信息注入到原始 prompt 中，
  * 使 AI 执行时能感知用户偏好和项目特征。
- * 注入的上下文限制在 500 字符以内，避免 token 浪费。
+ * 注入的上下文限制在 1200 字符以内（含最多 5 条 Top-K 召回的记忆笔记），避免 token 浪费。
  */
 import type {MemoryService} from '../services/memory/memory-service.js';
 
-/** 上下文增强块的最大字符数 */
-const MAX_ENRICHMENT_LENGTH = 500;
+/** 上下文增强块的最大字符数（用户画像/项目特征 ~300 + 5 条记忆笔记 ~150/条） */
+const MAX_ENRICHMENT_LENGTH = 1200;
 
 /**
  * 增强 prompt：在原始 prompt 前注入记忆上下文
@@ -26,7 +26,8 @@ export function enrichPrompt(
 ): string {
     if (!memoryService) return originalPrompt;
 
-    const enrichment = memoryService.buildContextEnrichment(workspacePath);
+    // 按当前任务相关度召回记忆笔记（queryPrompt = 原始 prompt，Top-K 评分）
+    const enrichment = memoryService.buildContextEnrichment(workspacePath, originalPrompt);
     if (!enrichment) return originalPrompt;
 
     // 截断过长的增强内容

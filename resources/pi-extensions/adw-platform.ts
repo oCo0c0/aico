@@ -104,7 +104,8 @@ interface PlatformToolInfo {
 }
 
 function platformHeaders(key: string | undefined): Record<string, string> {
-    const headers: Record<string, string> = {'content-type': 'application/json'};
+    // x-aico-client：服务端 CSRF 中间件要求 /api 写请求带此自定义头（浏览器跨站伪造请求过不了 preflight）
+    const headers: Record<string, string> = {'content-type': 'application/json', 'x-aico-client': '1'};
     if (key) headers['x-api-key'] = key;
     return headers;
 }

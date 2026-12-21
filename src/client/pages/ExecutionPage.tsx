@@ -15,7 +15,7 @@ import {useEffect, useRef, useState, useCallback, useMemo} from 'react';
 import {usePageActiveRef} from '../hooks/usePageActive';
 import {useNavigate} from 'react-router-dom';
 import {useTranslation} from 'react-i18next';
-import {apiGet, apiPost} from '../api';
+import {apiGet, apiPost, apiFetch} from '../api';
 import {useAppStore} from '../stores/app-store';
 import type {ExecutionLogEntry} from '../stores/app-store';
 import {cn, formatRelativeTime} from '../lib/utils';
@@ -482,7 +482,7 @@ export default function ExecutionPage() {
     const handleDelete = async (id: string, e: React.MouseEvent) => {
         e.stopPropagation(); // 阻止点击事件冒泡到父级元素（避免触发选中该执行记录）
         try {
-            const res = await fetch(`/api/execution/${id}`, {method: 'DELETE'});
+            const res = await apiFetch(`/api/execution/${id}`, {method: 'DELETE'});
             if (!res.ok) throw new Error(t('execution.deleteFailed'));
             // 重新加载列表
             await loadHistory();
