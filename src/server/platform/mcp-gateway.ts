@@ -31,7 +31,7 @@ import {MCPRegistryService} from '../services/mcp-registry-service.js';
 import type {MCPServerConfig} from '../services/mcp-config-service.js';
 import {MCP_REGISTRY_FILE} from '../utils/constants.js';
 import {getPlatformToolRegistry, toPiCustomTool} from './tool-registry.js';
-import type {PlatformToolDefinition, PlatformToolResult, PlatformToolSchema} from './types.js';
+import type {PlatformContentBlock, PlatformToolDefinition, PlatformToolResult, PlatformToolSchema} from './types.js';
 
 /** 网关对外的 MCP server 名（Claude 侧挂载名） */
 export const PLATFORM_MCP_SERVER_NAME = 'adw-platform';
@@ -265,13 +265,22 @@ export class McpGateway {
                     undefined,
                     {timeout: UPSTREAM_CALL_TIMEOUT_MS, ...(signal ? {signal} : {})},
                 );
-                const payload = result as {content?: Array<{type?: string; text?: string}>; isError?: boolean};
-                const text = (payload.content ?? [])
-                    .map((block) => (typeof block.text === 'string' ? block.text : ''))
+                const payload = result as {content?: PlatformContentBlock[]; isError?: boolean};
+                const blocks = Array.isArray(payload.content) ? payload.content : undefined;
+                const text = (blocks ?? [])
+                    .map((block) => {
+                        if ('text' in block && typeof block.text === 'string') return block.text;
+                        if (block.type === 'image') return `[image: ${String(block.mimeType ?? 'unknown')}]`;
+                        if (block.type === 'audio') return `[audio: ${String(block.mimeType ?? 'unknown')}]`;
+                        if (block.type === 'resource') return JSON.stringify(block.resource ?? block);
+                        return '';
+                    })
+                    .filter(Boolean)
                     .join('\n')
                     .trim();
                 return {
                     text: text || JSON.stringify(result),
+                    ...(blocks && blocks.length > 0 ? {content: blocks} : {}),
                     isError: payload.isError === true,
                 };
             } catch (err) {
@@ -429,7 +438,9 @@ export class McpGateway {
             try {
                 const result = await tool.execute(request.params.arguments ?? {}, {source: 'claude'});
                 return {
-                    content: [{type: 'text' as const, text: result.text}],
+                    content: (result.content && result.content.length > 0
+                        ? result.content
+                        : [{type: 'text' as const, text: result.text}]) as Array<{type: 'text'; text: string}>,
                     isError: result.isError === true,
                 };
             } catch (err) {

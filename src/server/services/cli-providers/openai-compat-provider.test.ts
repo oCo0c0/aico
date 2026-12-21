@@ -217,4 +217,71 @@ describe('OpenAICompatProvider', () => {
         const thinking = events.find((e) => e.type === 'thinking');
         expect(thinking).toBeDefined();
     });
+
+    it('SSE 流式响应：增量透传 reasoning_content 与 content 并汇总 usage', async () => {
+        const ssePayload = [
+            'data: {"choices":[{"delta":{"reasoning_content":"先想一下"}}]}',
+            '',
+            'data: {"choices":[{"delta":{"content":"你好"}}]}',
+            '',
+            'data: {"choices":[{"delta":{"content":"，世界"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}',
+            '',
+            'data: [DONE]',
+            '',
+        ].join('\n');
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(encoder.encode(ssePayload));
+                controller.close();
+            },
+        });
+        let callIdx = 0;
+        vi.stubGlobal('fetch', vi.fn(async () => {
+            callIdx++;
+            if (callIdx === 1) {
+                return {ok: true, status: 200, json: async () => ({tools: []}), text: async () => '{"tools":[]}'} as unknown as Response;
+            }
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers({'content-type': 'text/event-stream'}),
+                body: stream,
+                text: async () => ssePayload,
+            } as unknown as Response;
+        }));
+        const provider = makeProvider();
+        const {options, texts, events} = makeOptions({streaming: true});
+        const result = await provider.run({prompt: 'hi'} as CLIProviderInput, options);
+
+        expect(result.exitCode).toBe(0);
+        expect(texts.join('')).toBe('你好，世界');
+        expect(events.some((e) => e.type === 'thinking')).toBe(true);
+        expect(result.usage?.inputTokens).toBe(10);
+        expect(result.usage?.outputTokens).toBe(5);
+    });
+
+    it('input.mcpServers 白名单透传到平台 /tools?servers= 查询', async () => {
+        const urls: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+            urls.push(url);
+            if (urls.length === 1) {
+                return {ok: true, status: 200, json: async () => [], text: async () => '[]'} as unknown as Response;
+            }
+            return {
+                ok: true,
+                status: 200,
+                json: async () => chatResponse({role: 'assistant', content: 'ok'}, 'stop'),
+                text: async () => '{}',
+            } as unknown as Response;
+        }));
+        const provider = makeProvider();
+        const {options} = makeOptions();
+        await provider.run({
+            prompt: 'hi',
+            mcpServers: {'adw-platform': {type: 'http', url: 'http://127.0.0.1:3000/api/mcp?servers=ones,github'}},
+        }, options);
+
+        expect(urls[0]).toBe('http://127.0.0.1:3000/api/platform/tools?servers=ones%2Cgithub');
+    });
 });

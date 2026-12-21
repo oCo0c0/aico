@@ -56,6 +56,10 @@ export interface ExternalSkill {
     description: string;
     filePath: string;
     source?: string;
+    /** Frontmatter 声明的允许工具白名单（Anthropic Agent Skills 规范） */
+    allowedTools?: string[];
+    /** Frontmatter 声明的建议模型 */
+    model?: string;
 }
 
 /** 内置命令：由应用代码提供实现（见 command-dispatch） */

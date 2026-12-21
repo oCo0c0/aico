@@ -15,10 +15,13 @@ import os from 'os';
 import {spawn} from 'child_process';
 import {MCP_REGISTRY_FILE} from '../utils/constants.js';
 import {getErrorMessage} from '../utils/error-utils.js';
+import {decryptSecret, encryptSecret, getOrCreateSecretKeyFromFile, isEncrypted} from '../utils/crypto-utils.js';
 import type {MCPServerConfig} from './mcp-config-service.js';
 
 /** 禁止出现在 MCP 命令/参数中的 shell 元字符，防止命令注入 */
 const SHELL_METACHARACTERS = /[;|&$()<>`"']/;
+/** 需要加密落盘的敏感环境变量名匹配规则 */
+const SENSITIVE_ENV_KEY = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL)/i;
 
 /**
  * 注册中心条目：在 MCPServerConfig 基础上增加来源标记与远程型字段
@@ -173,7 +176,9 @@ export class MCPRegistryService {
         const merged = {...existing, ...config, name};
         const isRemote = isRemoteConfig(merged);
         const updatedCommand = config.command ?? existing.command;
-        if (!isRemote) {
+        if (isRemote) {
+            validateRemoteUrl(merged.url);
+        } else {
             validateMcpCommand(updatedCommand);
         }
         const args = validateMcpArgs(config.args ?? existing.args);
@@ -294,6 +299,46 @@ export class MCPRegistryService {
 
     // === 私有方法 ===
 
+    /** 凭据加密密钥路径（与注册中心文件同目录，保证测试隔离） */
+    private getSecretKey(): Buffer {
+        return getOrCreateSecretKeyFromFile(path.join(path.dirname(this.registryFile), '.secret-key'));
+    }
+
+    /** 解密 Record 中所有 enc:v1: 密文值（兼容旧明文配置） */
+    private decryptMap(map: Record<string, string>): Record<string, string> {
+        const out: Record<string, string> = {};
+        let key: Buffer | undefined;
+        for (const [k, v] of Object.entries(map)) {
+            if (isEncrypted(v)) {
+                try {
+                    key ??= this.getSecretKey();
+                    out[k] = decryptSecret(v, key);
+                } catch {
+                    out[k] = '';
+                }
+            } else {
+                out[k] = v;
+            }
+        }
+        return out;
+    }
+
+    /** 加密 Record 中的敏感值（headers 全量加密；env 仅加密敏感键名） */
+    private encryptMap(map: Record<string, string>, encryptAll: boolean): Record<string, string> {
+        const out: Record<string, string> = {};
+        let key: Buffer | undefined;
+        for (const [k, v] of Object.entries(map)) {
+            const shouldEncrypt = encryptAll || SENSITIVE_ENV_KEY.test(k);
+            if (shouldEncrypt && v && !isEncrypted(v)) {
+                key ??= this.getSecretKey();
+                out[k] = encryptSecret(v, key);
+            } else {
+                out[k] = v;
+            }
+        }
+        return out;
+    }
+
     /**
      * 读取注册中心文件
      * @description 磁盘格式与 Claude/Cursor 的标准 mcpServers 方言一致：
@@ -319,12 +364,12 @@ export class MCPRegistryService {
                             type: typeof cfg?.type === 'string' && (cfg.type === 'http' || cfg.type === 'sse') ? cfg.type : 'http',
                             command: '', // 远程型无进程命令
                             args: [],
-                            env: validateMcpEnv(cfg.env ?? {}),
+                            env: this.decryptMap(validateMcpEnv(cfg.env ?? {})),
                             enabled: cfg.disabled !== true,
                             source: typeof cfg.source === 'string' && cfg.source !== '' ? cfg.source : 'manual',
                             url,
                             ...(cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers)
-                                ? {headers: validateMcpEnv(cfg.headers)}
+                                ? {headers: this.decryptMap(validateMcpEnv(cfg.headers))}
                                 : {}),
                         });
                         continue;
@@ -336,7 +381,7 @@ export class MCPRegistryService {
                         type: inferServerType(command),
                         command,
                         args: Array.isArray(cfg.args) ? cfg.args.map(String) : [],
-                        env: validateMcpEnv(cfg.env ?? {}),
+                        env: this.decryptMap(validateMcpEnv(cfg.env ?? {})),
                         enabled: cfg.disabled !== true,
                         source: typeof cfg.source === 'string' && cfg.source !== '' ? cfg.source : 'manual',
                         ...(typeof cfg.cwd === 'string' && cfg.cwd.trim() !== '' ? {cwd: cfg.cwd} : {}),
@@ -371,7 +416,7 @@ export class MCPRegistryService {
             // 远程型（url）：标准 http/sse 方言 {type, url, headers?}
             if (s.url) {
                 const remote: Record<string, unknown> = {type: s.type === 'sse' ? 'sse' : 'http', url: s.url};
-                if (s.headers && Object.keys(s.headers).length > 0) remote.headers = s.headers;
+                if (s.headers && Object.keys(s.headers).length > 0) remote.headers = this.encryptMap(s.headers, true);
                 if (s.enabled === false) remote.disabled = true;
                 if (s.source && s.source !== 'manual') remote.source = s.source;
                 mcpServers[s.name] = remote;
@@ -382,7 +427,7 @@ export class MCPRegistryService {
                 command: s.command,
             };
             if (s.args.length > 0) entry.args = s.args;
-            if (Object.keys(s.env).length > 0) entry.env = s.env;
+            if (Object.keys(s.env).length > 0) entry.env = this.encryptMap(s.env, false);
             if (typeof s.cwd === 'string' && s.cwd.trim() !== '') entry.cwd = s.cwd;
             if (s.enabled === false) entry.disabled = true; // 启用态不落盘（标准格式默认启用）
             if (s.source && s.source !== 'manual') entry.source = s.source;

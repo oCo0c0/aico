@@ -16,7 +16,7 @@ import path from 'path';
 import {CommandRegistryService, renderCommandTemplate, type ExternalSkill} from './command-registry-service.js';
 import {getAllProviders} from './cli-providers/index.js';
 import {SkillsService} from './skills-service.js';
-import {extractDescription} from '../utils/markdown-utils.js';
+import {extractDescription, parseSkillFrontmatter} from '../utils/markdown-utils.js';
 
 /** 仓库内置技能目录（项目 skills/ → 编译后 dist/skills/） */
 const BUILTIN_SKILLS_DIR = path.resolve(__dirname, '..', '..', '..', 'skills');
@@ -60,7 +60,15 @@ export async function collectExternalSkills(): Promise<ExternalSkill[]> {
                 const md = path.join(BUILTIN_SKILLS_DIR, entry.name, 'SKILL.md');
                 if (!fs.existsSync(md)) continue;
                 const content = fs.readFileSync(md, 'utf-8');
-                out.push({name: entry.name, description: extractDescription(content), filePath: md, source: 'builtin'});
+                const fm = parseSkillFrontmatter(content);
+                out.push({
+                    name: entry.name,
+                    description: fm?.description || extractDescription(content, 0),
+                    filePath: md,
+                    source: 'builtin',
+                    ...(fm?.allowedTools ? {allowedTools: fm.allowedTools} : {}),
+                    ...(fm?.model ? {model: fm.model} : {}),
+                });
             }
         } catch { /* 内置技能目录不可读时忽略 */ }
     }
@@ -154,7 +162,14 @@ export function renderSkillCatalog(skills: ExternalSkill[]): string {
     if (skills.length === 0) return '';
     const rows = skills.map((s) => {
         const desc = s.description?.trim() || '(无描述)';
-        return `- **${s.name}**：${desc}\n  （SKILL.md：${s.filePath}）`;
+        const metaParts = [`SKILL.md：${s.filePath}`];
+        if (s.allowedTools && s.allowedTools.length > 0) {
+            metaParts.push(`工具白名单：${s.allowedTools.join(', ')}`);
+        }
+        if (s.model) {
+            metaParts.push(`建议模型：${s.model}`);
+        }
+        return `- **${s.name}**：${desc}\n  （${metaParts.join('；')}）`;
     });
     return '\n\n---\n\n## 可用技能（Skills）\n\n'
         + '以下是可用技能清单。当任务与某个技能的描述匹配时，**先用文件读取工具打开其 SKILL.md 全文**，'

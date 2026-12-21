@@ -36,8 +36,12 @@ import type {ModelEntry} from '../../../shared/model-provider-contract.js';
 const DEFAULT_MAX_TURNS = 25;
 /** 平台工具调用单次超时 */
 const TOOL_CALL_TIMEOUT_MS = 120_000;
-/** 模型请求超时（非流式长思考可能较慢） */
+/** 模型请求超时（流式/长思考可能较慢） */
 const CHAT_TIMEOUT_MS = 300_000;
+/** 429/5xx 最大重试次数 */
+const MAX_CHAT_RETRIES = 2;
+/** 退避基准时长（毫秒） */
+const RETRY_BASE_DELAY_MS = 1_000;
 
 /** OpenAI 工具定义（chat/completions 的 tools 参数元素） */
 interface OpenAITool {
@@ -123,7 +127,7 @@ export class OpenAICompatProvider implements CLIProvider {
     readonly capabilities: CLIProviderCapabilities = {
         supportsPermission: false,
         supportsRuntimeSkills: false,
-        supportsRuntimeMcp: false, // 工具走平台 REST 面，不走引擎注入
+        supportsRuntimeMcp: true, // 支持按 input.mcpServers 过滤平台 REST 面工具白名单
         supportsMaxTurns: true,
         supportsReasoningEffort: false,
         supportsExtendedThinking: false,
@@ -132,7 +136,7 @@ export class OpenAICompatProvider implements CLIProvider {
 
     readonly defaultModelSettings = {
         model: undefined,
-        streaming: false,
+        streaming: true,
     };
 
     /** 当前激活的自定义供应商记录（CLIRunnerService 注入） */
@@ -201,7 +205,8 @@ export class OpenAICompatProvider implements CLIProvider {
 
         // 平台工具目录（网关未就绪 → 无工具纯对话）
         const platform = getMcpGateway().getPlatformEndpoint();
-        const tools = platform ? await this.loadPlatformTools(platform, options?.signal) : [];
+        const allowedServers = extractAllowedMcpServers(input.mcpServers);
+        const tools = platform ? await this.loadPlatformTools(platform, allowedServers, options?.signal) : [];
         if (platform && tools.length === 0) {
             options?.onError?.('[openai-compat] 平台工具目录为空，本轮以纯对话模式运行');
         }
@@ -229,9 +234,35 @@ export class OpenAICompatProvider implements CLIProvider {
                 break;
             }
 
+            // 上下文窗口保护：按 maxHistoryMessages 裁剪中间历史（保留 system + 首条 user + 完整 tool_calls/tool 对）
+            const requestMessages = trimMessages(messages, input.maxHistoryMessages);
+            const wantStream = options?.streaming !== false;
+            let streamedContent = false;
+            let streamedThinking = false;
+
             let data: ChatCompletionResponse;
             try {
-                data = await this.chatCompletion(baseUrl, rec.apiKey!, model, messages, tools, options?.signal);
+                data = await this.chatCompletion(
+                    baseUrl,
+                    rec.apiKey!,
+                    model,
+                    requestMessages,
+                    tools,
+                    options?.signal,
+                    wantStream
+                        ? {
+                            onContentDelta: (chunk) => {
+                                streamedContent = true;
+                                stdout += chunk;
+                                options?.onOutput?.(chunk);
+                            },
+                            onReasoningDelta: (chunk) => {
+                                streamedThinking = true;
+                                options?.onOutput?.(chunk, {type: 'thinking'});
+                            },
+                        }
+                        : undefined,
+                );
             } catch (err) {
                 if (options?.signal?.aborted) {
                     aborted = true;
@@ -273,8 +304,8 @@ export class OpenAICompatProvider implements CLIProvider {
                 }
             }
 
-            // 思考内容（GLM / DeepSeek R1 类端点的 reasoning_content 字段）
-            if (message?.reasoning_content) {
+            // 思考内容（GLM / DeepSeek R1 类端点的 reasoning_content 字段；流式已逐片输出时跳过重复发送）
+            if (message?.reasoning_content && !streamedThinking) {
                 options?.onOutput?.(`\n${message.reasoning_content}\n`, {type: 'thinking'});
             }
 
@@ -329,8 +360,8 @@ export class OpenAICompatProvider implements CLIProvider {
                 continue; // 下一轮模型调用
             }
 
-            // 收尾轮：输出文本
-            if (message?.content) {
+            // 收尾轮：输出文本（流式已逐片输出时跳过重复累加）
+            if (message?.content && !streamedContent) {
                 stdout += message.content;
                 options?.onOutput?.(message.content);
             }
@@ -393,10 +424,17 @@ export class OpenAICompatProvider implements CLIProvider {
     }
 
     /** 拉取平台工具目录并转为 OpenAI tools 格式 */
-    private async loadPlatformTools(platform: { url: string; apiKey?: string }, signal?: AbortSignal): Promise<OpenAITool[]> {
+    private async loadPlatformTools(
+        platform: { url: string; apiKey?: string },
+        allowedServers?: string[],
+        signal?: AbortSignal,
+    ): Promise<OpenAITool[]> {
         try {
+            const query = allowedServers && allowedServers.length > 0
+                ? `?servers=${encodeURIComponent(allowedServers.join(','))}`
+                : '';
             const resp = await fetchWithTimeout(
-                `${platform.url}/tools`,
+                `${platform.url}/tools${query}`,
                 {headers: this.platformHeaders(platform.apiKey), signal},
                 15_000,
             );
@@ -467,7 +505,7 @@ export class OpenAICompatProvider implements CLIProvider {
         return headers;
     }
 
-    /** 单轮 chat/completions 调用（HTTP 错误转为可读 Error） */
+    /** 单轮 chat/completions 调用（支持 SSE 流式增量解析 + 429/5xx 指数退避重试） */
     private async chatCompletion(
         baseUrl: string,
         apiKey: string,
@@ -475,29 +513,52 @@ export class OpenAICompatProvider implements CLIProvider {
         messages: OpenAIMessage[],
         tools: OpenAITool[],
         signal?: AbortSignal,
+        streamCallbacks?: {
+            onContentDelta?: (chunk: string) => void;
+            onReasoningDelta?: (chunk: string) => void;
+        },
     ): Promise<ChatCompletionResponse> {
-        let resp: Response;
-        try {
-            resp = await fetchWithTimeout(
-                `${baseUrl}/chat/completions`,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${apiKey}`,
+        const useStream = Boolean(streamCallbacks);
+        const bodyPayload = JSON.stringify({
+            model,
+            messages,
+            ...(tools.length > 0 ? {tools, tool_choice: 'auto'} : {}),
+            ...(useStream ? {stream: true, stream_options: {include_usage: true}} : {}),
+        });
+
+        let resp!: Response;
+        for (let attempt = 0; attempt <= MAX_CHAT_RETRIES; attempt++) {
+            try {
+                resp = await fetchWithTimeout(
+                    `${baseUrl}/chat/completions`,
+                    {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${apiKey}`,
+                            ...(useStream ? {Accept: 'text/event-stream, application/json'} : {}),
+                        },
+                        body: bodyPayload,
+                        signal,
                     },
-                    body: JSON.stringify({
-                        model,
-                        messages,
-                        ...(tools.length > 0 ? {tools, tool_choice: 'auto'} : {}),
-                    }),
-                    signal,
-                },
-                CHAT_TIMEOUT_MS,
-            );
-        } catch (err) {
-            throw new Error(`无法访问 ${baseUrl}/chat/completions：${getErrorMessage(err)}`);
+                    CHAT_TIMEOUT_MS,
+                );
+            } catch (err) {
+                throw new Error(`无法访问 ${baseUrl}/chat/completions：${getErrorMessage(err)}`);
+            }
+
+            const retryable = resp.status === 429 || (resp.status >= 500 && resp.status <= 504);
+            if (retryable && attempt < MAX_CHAT_RETRIES && !signal?.aborted) {
+                const retryAfterSec = Number(resp.headers?.get?.('retry-after'));
+                const delayMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0
+                    ? Math.min(retryAfterSec * 1000, 15_000)
+                    : RETRY_BASE_DELAY_MS * Math.pow(2, attempt);
+                await sleepWithAbort(delayMs, signal);
+                continue;
+            }
+            break;
         }
+
         if (!resp.ok) {
             const bodyText = await resp.text().catch(() => '');
             let detail = bodyText.slice(0, 300);
@@ -515,6 +576,11 @@ export class OpenAICompatProvider implements CLIProvider {
             err.status = resp.status;
             throw err;
         }
+
+        const contentType = resp.headers?.get?.('content-type') ?? '';
+        if (useStream && contentType.includes('text/event-stream') && resp.body) {
+            return await parseSseChatCompletion(resp.body, streamCallbacks!);
+        }
         return await resp.json() as ChatCompletionResponse;
     }
 }
@@ -522,4 +588,163 @@ export class OpenAICompatProvider implements CLIProvider {
 /** 默认 cwd（无 input.cwd 时） */
 function options_cwd(): string {
     return process.cwd();
+}
+
+/** 从 input.mcpServers 提取平台网关白名单 server 名（兼容 HTTP 网关 ?servers= 与直挂 map key） */
+function extractAllowedMcpServers(mcpServers?: CLIProviderInput['mcpServers']): string[] | undefined {
+    if (!mcpServers || Object.keys(mcpServers).length === 0) return undefined;
+    const names = new Set<string>();
+    for (const [key, cfg] of Object.entries(mcpServers)) {
+        if (cfg && cfg.type === 'http' && typeof cfg.url === 'string') {
+            try {
+                const u = new URL(cfg.url);
+                const param = u.searchParams.get('servers');
+                if (param) {
+                    for (const s of param.split(',').map((v) => v.trim()).filter(Boolean)) {
+                        names.add(s);
+                    }
+                    continue;
+                }
+            } catch { /* 非法 URL 时忽略 */ }
+            // 未带 ?servers= 表示允许全量上游
+            return undefined;
+        }
+        names.add(key);
+    }
+    return names.size > 0 ? Array.from(names) : undefined;
+}
+
+/** 按 maxHistoryMessages 裁剪消息历史：保留 system + 首条 user，并避免截断 assistant(tool_calls)/tool 成对消息 */
+function trimMessages(messages: OpenAIMessage[], maxHistoryMessages?: number): OpenAIMessage[] {
+    if (!maxHistoryMessages || maxHistoryMessages <= 0 || messages.length <= maxHistoryMessages) {
+        return messages;
+    }
+    const headCount = Math.min(2, messages.length); // system + 初始 user
+    const head = messages.slice(0, headCount);
+    const budget = Math.max(1, maxHistoryMessages - headCount);
+    let startIdx = Math.max(headCount, messages.length - budget);
+    // 避免把孤立的 role='tool' 留在裁剪边界开头（OpenAI 协议要求 tool 前必须紧跟带 tool_calls 的 assistant）
+    while (startIdx < messages.length && messages[startIdx].role === 'tool') {
+        startIdx++;
+    }
+    return [...head, ...messages.slice(startIdx)];
+}
+
+/** 可中止的延时等待 */
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        const onAbort = () => {
+            clearTimeout(timer);
+            resolve();
+        };
+        signal?.addEventListener('abort', onAbort, {once: true});
+    });
+}
+
+/** 解析 OpenAI 兼容 SSE 流式响应，实时回调内容与思考增量并聚合为标准 ChatCompletionResponse */
+async function parseSseChatCompletion(
+    body: ReadableStream<Uint8Array>,
+    callbacks: { onContentDelta?: (chunk: string) => void; onReasoningDelta?: (chunk: string) => void },
+): Promise<ChatCompletionResponse> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let content = '';
+    let reasoning = '';
+    let finishReason: string | undefined;
+    let usage: ChatCompletionResponse['usage'];
+    const toolCallsByIdx = new Map<number, { id: string; type: string; function: { name: string; arguments: string } }>();
+
+    const processLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) return;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') return;
+        let chunk: {
+            choices?: Array<{
+                delta?: {
+                    content?: string | null;
+                    reasoning_content?: string | null;
+                    tool_calls?: Array<{
+                        index?: number;
+                        id?: string;
+                        type?: string;
+                        function?: { name?: string; arguments?: string };
+                    }>;
+                };
+                finish_reason?: string | null;
+            }>;
+            usage?: ChatCompletionResponse['usage'];
+        };
+        try {
+            chunk = JSON.parse(payload);
+        } catch {
+            return;
+        }
+        if (chunk.usage) usage = chunk.usage;
+        const choice = chunk.choices?.[0];
+        if (!choice) return;
+        if (choice.finish_reason) finishReason = choice.finish_reason;
+        const delta = choice.delta;
+        if (!delta) return;
+        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+            reasoning += delta.reasoning_content;
+            callbacks.onReasoningDelta?.(delta.reasoning_content);
+        }
+        if (typeof delta.content === 'string' && delta.content) {
+            content += delta.content;
+            callbacks.onContentDelta?.(delta.content);
+        }
+        if (Array.isArray(delta.tool_calls)) {
+            for (const tc of delta.tool_calls) {
+                const idx = tc.index ?? 0;
+                const existing = toolCallsByIdx.get(idx) ?? {
+                    id: tc.id ?? `call_${idx}`,
+                    type: tc.type ?? 'function',
+                    function: {name: '', arguments: ''},
+                };
+                if (tc.id) existing.id = tc.id;
+                if (tc.type) existing.type = tc.type;
+                if (tc.function?.name) existing.function.name += tc.function.name;
+                if (tc.function?.arguments) existing.function.arguments += tc.function.arguments;
+                toolCallsByIdx.set(idx, existing);
+            }
+        }
+    };
+
+    try {
+        while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, {stream: true});
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() ?? '';
+            for (const line of lines) processLine(line);
+        }
+        if (buffer.trim()) processLine(buffer);
+    } finally {
+        reader.releaseLock();
+    }
+
+    const toolCalls = Array.from(toolCallsByIdx.entries())
+        .sort(([a], [b]) => a - b)
+        .map(([, tc]) => tc);
+
+    return {
+        choices: [{
+            message: {
+                role: 'assistant',
+                content: content || null,
+                ...(reasoning ? {reasoning_content: reasoning} : {}),
+                ...(toolCalls.length > 0 ? {tool_calls: toolCalls} : {}),
+            },
+            finish_reason: finishReason ?? (toolCalls.length > 0 ? 'tool_calls' : 'stop'),
+        }],
+        ...(usage ? {usage} : {}),
+    };
 }

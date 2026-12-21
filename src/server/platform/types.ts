@@ -42,9 +42,21 @@ export interface PlatformToolSchema {
  * 平台工具执行结果
  * @description 与引擎无关的最小结果形状：给模型的文本 + 是否出错。
  */
+/**
+ * MCP 标准多模态内容块（保留 text / image / audio / resource，避免网关强行拍扁丢失非文本结果）
+ */
+export type PlatformContentBlock =
+    | { type: 'text'; text: string }
+    | { type: 'image'; data: string; mimeType: string }
+    | { type: 'audio'; data: string; mimeType: string }
+    | { type: 'resource'; resource: Record<string, unknown> }
+    | { type: string; [key: string]: unknown };
+
 export interface PlatformToolResult {
-    /** 返回给模型的文本内容 */
+    /** 返回给模型的文本内容（兼容所有只消费纯文本的引擎/日志） */
     text: string;
+    /** 完整结构化内容块（含多模态/资源块；MCP 聚合端点原样透传） */
+    content?: PlatformContentBlock[];
     /** 是否为错误结果（引擎会把错误结果标记后回喂模型） */
     isError?: boolean;
 }

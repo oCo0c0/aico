@@ -173,7 +173,11 @@ describe('MCPRegistryService', () => {
             const onDisk = JSON.parse(fs.readFileSync(registryFile, 'utf-8')) as {
                 mcpServers: Record<string, {type?: string; url?: string; headers?: Record<string, string>}>;
             };
-            expect(onDisk.mcpServers['remote-y']).toMatchObject({type: 'sse', url: 'https://y.com/sse', headers: {'X-Key': 'k1'}});
+            expect(onDisk.mcpServers['remote-y']).toMatchObject({type: 'sse', url: 'https://y.com/sse'});
+            expect(onDisk.mcpServers['remote-y'].headers?.['X-Key']).toMatch(/^enc:v1:/);
+            expect(service.get('remote-y')?.headers).toEqual({'X-Key': 'k1'});
+            // update() 同样拦截非法远程 URL
+            expect(() => service.update('remote-y', {url: 'file:///etc/passwd'})).toThrow(/http/);
             // 重新 load 不丢
             expect(service.get('remote-y')?.url).toBe('https://y.com/sse');
             expect(service.get('remote-y')?.type).toBe('sse');

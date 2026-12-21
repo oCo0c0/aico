@@ -11,7 +11,7 @@
 import fs from 'fs';
 import path from 'path';
 import {APP_DATA_DIR} from '../utils/constants.js';
-import {extractDescription} from '../utils/markdown-utils.js';
+import {extractDescription, parseSkillFrontmatter} from '../utils/markdown-utils.js';
 import {findSkillMdFile as _findSkillMdFile} from '../utils/skill-utils.js';
 import {isolatedPath} from './cli-isolation.js';
 
@@ -22,14 +22,18 @@ import {isolatedPath} from './cli-isolation.js';
 export interface Skill {
     /** 技能名称（对应文件名或目录名） */
     name: string;
-    /** 技能描述（从文件内容中自动提取的第一行非空文本） */
+    /** 技能描述（优先从 YAML frontmatter 提取，兼容多行块） */
     description: string;
-    /** 技能是否启用（当前版本始终为 true） */
+    /** 技能是否启用（受 ~/.aico/skills-disabled.json 控制） */
     enabled: boolean;
     /** 技能文件的完整路径 */
     filePath: string;
     /** 是否为自动生成的技能 */
     isAutoDerived?: boolean;
+    /** Frontmatter 声明的允许工具白名单 */
+    allowedTools?: string[];
+    /** Frontmatter 声明的建议模型 */
+    model?: string;
 }
 
 /**
@@ -111,31 +115,42 @@ export class SkillsService {
             return {synced, skipped, errors: 1};
         }
 
+        const syncDirRecursive = (srcDir: string, dstDir: string): boolean => {
+            let changed = false;
+            const items = fs.readdirSync(srcDir, {withFileTypes: true});
+            for (const item of items) {
+                const srcPath = path.join(srcDir, item.name);
+                const dstPath = path.join(dstDir, item.name);
+                if (item.isDirectory()) {
+                    if (syncDirRecursive(srcPath, dstPath)) changed = true;
+                } else if (item.isFile()) {
+                    const srcBuf = fs.readFileSync(srcPath);
+                    if (fs.existsSync(dstPath) && fs.readFileSync(dstPath).equals(srcBuf)) {
+                        continue;
+                    }
+                    fs.mkdirSync(dstDir, {recursive: true});
+                    fs.writeFileSync(dstPath, srcBuf);
+                    changed = true;
+                }
+            }
+            return changed;
+        };
+
         for (const entry of entries) {
             if (!entry.isDirectory()) continue;
-            const srcMd = path.join(builtinSourceDir, entry.name, 'SKILL.md');
+            const srcSkillDir = path.join(builtinSourceDir, entry.name);
+            const srcMd = path.join(srcSkillDir, 'SKILL.md');
             if (!fs.existsSync(srcMd)) continue;
 
             try {
-                const srcContent = fs.readFileSync(srcMd, 'utf-8');
                 const targetDir = path.join(this.skillsDir, entry.name);
-                const targetMd = path.join(targetDir, 'SKILL.md');
-
-                // 已存在且内容相同 → 跳过
-                if (fs.existsSync(targetMd)) {
-                    const existingContent = fs.readFileSync(targetMd, 'utf-8');
-                    if (existingContent === srcContent) {
-                        skipped++;
-                        continue;
-                    }
+                // 递归同步整个技能目录（含 SKILL.md、references/、scripts/ 等附带资源）
+                const changed = syncDirRecursive(srcSkillDir, targetDir);
+                if (changed) {
+                    synced++;
+                } else {
+                    skipped++;
                 }
-
-                // 写入目标
-                if (!fs.existsSync(targetDir)) {
-                    fs.mkdirSync(targetDir, {recursive: true});
-                }
-                fs.writeFileSync(targetMd, srcContent, 'utf-8');
-                synced++;
             } catch {
                 errors++;
             }
@@ -205,11 +220,14 @@ export class SkillsService {
                         if (mdFile) {
                             try {
                                 const content = fs.readFileSync(mdFile, 'utf-8');
+                                const fm = parseSkillFrontmatter(content);
                                 skills.push({
                                     name: entry.name,
                                     description: extractDescription(content),
                                     enabled: !disabled.has(entry.name),
                                     filePath: mdFile,
+                                    ...(fm?.allowedTools ? {allowedTools: fm.allowedTools} : {}),
+                                    ...(fm?.model ? {model: fm.model} : {}),
                                 });
                             } catch {
                                 // 跳过
@@ -435,12 +453,15 @@ export class SkillsService {
 
         fs.writeFileSync(filePath, content, 'utf-8');
 
+        const fm = parseSkillFrontmatter(content);
         return {
             name: sanitizedName,
             description: extractDescription(content),
-            enabled: true, // 新建即启用
+            enabled: !this.readDisabled().has(sanitizedName),
             filePath,
             content,
+            ...(fm?.allowedTools ? {allowedTools: fm.allowedTools} : {}),
+            ...(fm?.model ? {model: fm.model} : {}),
         };
     }
 

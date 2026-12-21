@@ -10,15 +10,22 @@
  *   2. 无 frontmatter 或字段缺失时，跳过空行，首行非标题内容直接用；
  *   3. 首行是标题则取标题文本。超 100 字符截断加省略号。
  */
-export function extractDescription(content: string): string {
+export function extractDescription(content: string, maxLength: number = 100): string {
+    const truncate = (s: string) => (maxLength > 0 && s.length > maxLength ? s.substring(0, maxLength) + '...' : s);
+
+    // 1. 优先复用标准 frontmatter 解析（支持多行 description: | / >）
+    const fm = parseSkillFrontmatter(content);
+    if (fm?.description) {
+        return truncate(fm.description);
+    }
+
+    // 2. 无 frontmatter 或缺少 description 时，跳过 frontmatter 块取正文首行
     const lines = content.split('\n');
     let inFrontmatter = false;
     let frontmatterSeen = false;
 
     for (const line of lines) {
         const trimmed = line.trim();
-
-        // YAML frontmatter 定界符
         if (trimmed === '---') {
             if (!frontmatterSeen) {
                 frontmatterSeen = true;
@@ -29,24 +36,14 @@ export function extractDescription(content: string): string {
                 continue;
             }
         }
+        if (inFrontmatter) continue;
 
-        // 在 frontmatter 内部：查找 description 字段
-        if (inFrontmatter) {
-            const descMatch = trimmed.match(/^description:\s*(.+)$/);
-            if (descMatch) {
-                const desc = descMatch[1].trim().replace(/^["']|["']$/g, '');
-                return desc.length > 100 ? desc.substring(0, 100) + '...' : desc;
-            }
-            continue;
-        }
-
-        // frontmatter 外部：原有逻辑
         if (!trimmed) continue;
         if (trimmed.startsWith('#')) {
             const headerText = trimmed.replace(/^#+\s*/, '');
-            return headerText.length > 100 ? headerText.substring(0, 100) + '...' : headerText;
+            return truncate(headerText);
         }
-        return trimmed.length > 100 ? trimmed.substring(0, 100) + '...' : trimmed;
+        return truncate(trimmed);
     }
     return '';
 }
