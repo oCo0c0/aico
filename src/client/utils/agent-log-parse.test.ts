@@ -24,6 +24,50 @@ describe('parseLine：assistant 最终答复', () => {
     });
 });
 
+describe('parseLine：assistant 与前一条 output 重复时去重', () => {
+    // 背景：服务端终态曾无条件把最后一段正文再写一条 {type:'assistant'} 行，与紧邻其前的
+    // 纯文本 output 行逐字节相同（看板显示两个一模一样的「输出」「答复」块）。服务端已改为
+    // 仅在答复走 thinking 通道时才提升；此处是展示层对**历史已持久化**重复行的兜底去重。
+    const ANSWER = '已改为 LIKE 语义，编译通过。\n\n## 修正内容\n\n- TbBankAccountMapper.xml';
+
+    it('紧邻前一条 output 内容相同（首尾空白差异不计）→ 不追加 assistant', () => {
+        const msgs = toLogMessages([
+            '开始分析',
+            JSON.stringify({type: 'tool_use', toolName: 'Edit'}),
+            JSON.stringify({type: 'tool_result', content: 'ok'}),
+            `  ${ANSWER}  `, // 服务端写 output 用原文，写 assistant 用 trim 后文本
+            JSON.stringify({type: 'assistant', content: ANSWER}),
+        ]);
+        expect(msgs.map(m => m.kind)).toEqual(['output', 'tool', 'output']);
+        expect(msgs[2].content.trim()).toBe(ANSWER);
+    });
+
+    it('前一条 output 内容不同 → assistant 保留（不是重复）', () => {
+        const msgs = toLogMessages([
+            '中间叙述一段',
+            JSON.stringify({type: 'assistant', content: '最终答复与中间叙述不同'}),
+        ]);
+        expect(msgs.map(m => m.kind)).toEqual(['output', 'assistant']);
+    });
+
+    it('前一条是 thinking（答复走 reasoning 通道，服务端仍会提升）→ assistant 保留', () => {
+        const msgs = toLogMessages([
+            JSON.stringify({type: 'thinking', content: '汇总说在思考里'}),
+            JSON.stringify({type: 'assistant', content: '汇总说在思考里'}),
+        ]);
+        expect(msgs.map(m => m.kind)).toEqual(['thinking', 'assistant']);
+    });
+
+    it('增量流式路径（createLogParser）同样去重：先喂到 output，再追加 assistant 行', () => {
+        const parser = createLogParser();
+        const before = parser.feed(['开始', ANSWER]);
+        expect(before.map(m => m.kind)).toEqual(['output', 'output']);
+        const after = parser.feed(['开始', ANSWER, JSON.stringify({type: 'assistant', content: ANSWER})]);
+        expect(after).toHaveLength(2);
+        expect(after.map(m => m.kind)).toEqual(['output', 'output']);
+    });
+});
+
 describe('parseLine：既有形态回归', () => {
     it('user / thinking / error / warning / output 映射', () => {
         const msgs = toLogMessages([

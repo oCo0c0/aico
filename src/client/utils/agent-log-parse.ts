@@ -154,6 +154,23 @@ export function createLogParser() {
         messages[idx] = {...message, tool};
     };
 
+    /**
+     * assistant 行是否与紧邻前一条 output 消息重复。
+     *
+     * 服务端终态曾无条件把最后一段正文再写一条 {type:'assistant'} 行，与紧邻其前的纯文本
+     * output 行内容相同——看板显示两个一模一样的「输出」「答复」块。服务端已改为仅在答复走
+     * thinking 通道（正文为空）时才提升；此处是展示层对**历史已持久化**重复行的兜底去重。
+     * 只比对「紧邻前一条」且要求内容相同（首尾空白差异不计，服务端两处 trim 策略不同），
+     * 答复走 reasoning 通道时前一条是 thinking 行，不受影响。
+     * 注意只「不追加」不「回删」：不移动已有消息下标，工具行配对索引（openById 等）不受影响。
+     */
+    const isDuplicateOfLastOutput = (assistantContent: string): boolean => {
+        const last = messages[messages.length - 1];
+        return !!last && last.kind === 'output'
+            && last.content.trim() !== ''
+            && last.content.trim() === assistantContent.trim();
+    };
+
     const parseFrom = (contents: string[], metas: Array<LogLineInput | undefined>, from: number): LogMessageData[] => {
         for (let i = from; i < contents.length; i++) {
             const meta = metas[i];
@@ -195,6 +212,8 @@ export function createLogParser() {
                     }
                 }
                 // 未知 id 的结果行丢弃（多为历史/重放），避免污染其它工具行
+            } else if (parsed.kind === 'assistant' && isDuplicateOfLastOutput(parsed.content)) {
+                // 与紧邻前一条 output 逐字相同的答复行不追加（见 isDuplicateOfLastOutput）
             } else {
                 messages.push({kind: parsed.kind, content: parsed.content, ...base});
             }

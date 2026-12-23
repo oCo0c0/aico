@@ -140,10 +140,10 @@ export class AgentCoordinator {
     /**
      * 「最终答复」追踪（executionId → 本轮最近一次正文/thinking 输出）。
      * makeOutputHandler 持续覆盖，执行终态时由 appendFinalAssistantLog 消费并清除。
-     * 背景：模型的最终答复可能走 text 通道（常规），也可能走 thinking 通道
-     * （思考模型偶发把汇总说在 reasoning 里，正文通道为空）——刷新/切页后
-     * 执行日志里只剩一条收起的 Think 行，用户以为汇总丢了。取两者中更晚出现者
-     * 写成 {type:'assistant'} 行，让「最终答复」成为消息流里的显式形态。
+     * 背景：思考模型偶发把汇总说在 reasoning 里（正文通道为空）——刷新/切页后
+     * 执行日志里只剩一条收起的 Think 行，用户以为汇总丢了。终态若 thinking 是
+     * 最后一段叙述，写成 {type:'assistant'} 行让「最终答复」成为消息流里的显式形态；
+     * 正文通道的答复已是最后一条 output 行，不重复提升。
      */
     private lastOutputs = new Map<string, { plain: string; thinking: string; seq: number; plainSeq: number; thinkingSeq: number }>();
     /**
@@ -493,21 +493,24 @@ export class AgentCoordinator {
     }
 
     /**
-     * 从最终输出追踪中提取「最终答复」，写成显式 {type:'assistant'} 日志行。
+     * 执行终态把走 thinking 通道的最终答复提升为显式 {type:'assistant'} 日志行。
      *
-     * 背景：模型的汇总/答复走 text 或 thinking 通道，两种形态在刷新/切页后
-     * 都不再以「输出/答复」的显式姿态出现在消息流里（thinking 行折叠、正文行
-     * 可能混在工具行之间）——用户以为汇总丢了。此方法在执行终态把最后出现的
-     * 叙述内容（正文段与思考段中更晚者）提升为 assistant 行，前端渲染为
-     * 独立的「答复」消息，持久化后刷新也可见。
+     * 背景：思考模型偶发把汇总说在 reasoning 里、正文通道为空——刷新/切页后执行日志里
+     * 只剩一条收起的 Think 行，用户以为汇总丢了。此方法在终态把这段思考内容提升为
+     * assistant 行，前端渲染为独立的「答复」消息，持久化后刷新也可见。
+     *
+     * **正文通道的答复不提升**：它已经在流式期间作为最后一条纯文本 output 行写入并广播
+     * （最新输出组默认展开、持久化可见），终态再写一条就是逐字节重复——白占持久化体积，
+     * 且 buildTranscript 取尾部、记忆提炼读尾部，重复的答复行会双份挤占回喂给模型的上下文。
+     * 旧版无条件提升导致看板出现两个一模一样的「输出」「答复」块（用户反馈），已改。
      */
     private async appendFinalAssistantLog(executionId: string): Promise<void> {
         const track = this.lastOutputs.get(executionId);
         if (!track) return;
         this.lastOutputs.delete(executionId);
-        // 取正文段与思考段中更晚出现者（pi 的 flush 顺序是 thinking 先、正文后）
-        const finalText = track.plainSeq >= track.thinkingSeq ? track.plain : track.thinking;
-        const text = finalText.trim();
+        // 只有 thinking 是最后一段叙述（正文为空或更早）时才需要提升
+        if (track.plainSeq >= track.thinkingSeq) return;
+        const text = track.thinking.trim();
         if (!text) return;
         const content = text.length > 16000 ? `${text.slice(0, 16000)}…` : text;
         const line = JSON.stringify({type: 'assistant', content});
@@ -1040,7 +1043,7 @@ export class AgentCoordinator {
             return 'aborted';
         } else if (result.exitCode === 0) {
             await this.finalizeSteps(executionId, 'completed');
-            // 最终答复显性化：把最后一段叙述（正文/思考中更晚者）写成 assistant 行
+            // 最终答复显性化：答复若走 thinking 通道（正文为空），提升为 assistant 行（正文通道已是 output 行，不重复）
             await this.appendFinalAssistantLog(executionId);
             await this.store.updateStatus(executionId, 'completed');
             this.broadcastStatus(executionId, 'completed');
