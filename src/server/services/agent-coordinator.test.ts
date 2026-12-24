@@ -1,8 +1,7 @@
 /**
  * @module agent-coordinator.test
  * @description 「最终答复显性化」行为测试：appendFinalAssistantLog 从输出追踪中
- *   提取走 thinking 通道的最后一段叙述（正文为空的边缘情况）写成 {type:'assistant'} 行；
- *   正文通道的答复已是最后一条 output 日志，不再重复提升。
+ *   提取最后一段叙述（正文/思考中更晚者）写成 {type:'assistant'} 行；其后还有工具动作则不写。
  *
  * 背景：模型的汇总可能走正文通道也可能走 thinking 通道，刷新后两者都不再以
  * 显式姿态出现在消息流里（用户报「输出标签内容像被截断/丢失」）。
@@ -71,7 +70,7 @@ describe('AgentCoordinator 最终答复显性化（appendFinalAssistantLog）', 
         vi.clearAllMocks();
     });
 
-    it('正文流在最后：不写 assistant 行（正文已是最后一条 output 日志，再写即逐字节重复）', async () => {
+    it('正文流在最后：assistant 行取最后一段正文（与 output 行内容相同的重复由前端解析器原位替换）', async () => {
         const {coord, added} = makeCoordinator();
         feed(coord, 'e1', [
             ['第一步开始分析', {type: 'thinking'}],
@@ -79,19 +78,23 @@ describe('AgentCoordinator 最终答复显性化（appendFinalAssistantLog）', 
             ['再改映射', undefined],
         ]);
         await finalize(coord, 'e1');
-        // 正文通道的答复在流式期间已作为纯文本 output 行写入并广播；终态再提升一条就是重复
-        expect(assistantLines(added)).toHaveLength(0);
-        // 日志流里最终答复恰好出现一次（transcript / 记忆提炼 / 持久化都不再带双份）
-        expect(added.filter(a => a.line === '再改映射')).toHaveLength(1);
+        const lines = assistantLines(added);
+        expect(lines).toHaveLength(1);
+        expect(lines[0].content).toBe('再改映射');
     });
 
-    it('thinking 在先、正文在后（正文 seq 更大，走的是正文通道）→ 仍不写', async () => {
+    it('最后一段正文之后还有工具调用（模型最后动作是 tool_use，没有总结）→ 不写 assistant 行', async () => {
         const {coord, added} = makeCoordinator();
         feed(coord, 'e1b', [
-            ['思考中', {type: 'thinking'}],
-            ['最终答复正文', undefined],
+            ['先看现状', undefined],
+            ['', {type: 'tool_use', toolName: 'bash', toolUseId: 't1'}],
+            ['diff --git a/x', {type: 'tool_result', toolUseId: 't1'}],
+            ['补上 import：', undefined],
+            ['', {type: 'tool_use', toolName: 'edit', toolUseId: 't2'}],
+            ['ok', {type: 'tool_result', toolUseId: 't2'}],
         ]);
         await finalize(coord, 'e1b');
+        // 「补上 import：」只是中间叙述，提升成「答复」会误导（pi 引擎 turn 在工具调用后结束的实测）
         expect(assistantLines(added)).toHaveLength(0);
     });
 
@@ -126,7 +129,7 @@ describe('AgentCoordinator 最终答复显性化（appendFinalAssistantLog）', 
 
     it('消费后追踪清除：二次 finalize 不再写行', async () => {
         const {coord, added} = makeCoordinator();
-        feed(coord, 'e5', [['最终答复内容', {type: 'thinking'}]]);
+        feed(coord, 'e5', [['最终答复内容', undefined]]);
         await finalize(coord, 'e5');
         expect(assistantLines(added)).toHaveLength(1);
         await finalize(coord, 'e5');
@@ -136,7 +139,7 @@ describe('AgentCoordinator 最终答复显性化（appendFinalAssistantLog）', 
     it('超长答复截断到 16000 字符（带省略号）', async () => {
         const {coord, added} = makeCoordinator();
         const long = 'x'.repeat(20000);
-        feed(coord, 'e6', [[long, {type: 'thinking'}]]);
+        feed(coord, 'e6', [[long, undefined]]);
         await finalize(coord, 'e6');
         const lines = assistantLines(added);
         expect(lines).toHaveLength(1);

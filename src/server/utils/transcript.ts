@@ -22,8 +22,10 @@ export function buildTranscript(logs: string[], maxChars: number = DEFAULT_TRANS
     const lines: string[] = [];
     for (const log of logs) {
         let text = log;
+        let parsedType: string | undefined;
         try {
             const parsed = JSON.parse(log) as {type?: string; content?: string; toolName?: string};
+            parsedType = parsed.type;
             // 内容空白的结构化行整行跳过（否则产出「用户：」「助手：」空骨架行，
             // 拼接 trim 只能去掉空白，去不掉前缀标签）
             const contentBlank = typeof parsed.content !== 'string' || parsed.content.trim() === '';
@@ -50,7 +52,11 @@ export function buildTranscript(logs: string[], maxChars: number = DEFAULT_TRANS
             // 纯文本行：空白行跳过（同结构化行的空白处理）
             text = log.trim() ? `助手：${log}` : '';
         }
-        if (text.trim()) lines.push(text.trim());
+        const line = text.trim();
+        // 终态提升的 assistant 行是对紧邻其前正文 output 的重复标记（最终答复的显式形态）：
+        // 回喂模型时只保留一份，不双份挤占尾部预算
+        if (line && parsedType === 'assistant' && lines[lines.length - 1] === line) continue;
+        if (line) lines.push(line);
     }
     const joined = lines.join('\n\n');
     return joined.length > maxChars

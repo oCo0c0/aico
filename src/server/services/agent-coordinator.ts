@@ -138,14 +138,16 @@ export class AgentCoordinator {
      */
     private pendingToolCalls = new Map<string, Set<string>>();
     /**
-     * 「最终答复」追踪（executionId → 本轮最近一次正文/thinking 输出）。
+     * 「最终答复」追踪（executionId → 本轮最近一次正文/thinking/工具输出及其序号）。
      * makeOutputHandler 持续覆盖，执行终态时由 appendFinalAssistantLog 消费并清除。
-     * 背景：思考模型偶发把汇总说在 reasoning 里（正文通道为空）——刷新/切页后
-     * 执行日志里只剩一条收起的 Think 行，用户以为汇总丢了。终态若 thinking 是
-     * 最后一段叙述，写成 {type:'assistant'} 行让「最终答复」成为消息流里的显式形态；
-     * 正文通道的答复已是最后一条 output 行，不重复提升。
+     * 背景：模型的最终答复可能走 text 通道（常规），也可能走 thinking 通道
+     * （思考模型偶发把汇总说在 reasoning 里，正文通道为空）——刷新/切页后
+     * 执行日志里只剩一条收起的 Think 行，用户以为汇总丢了。取正文/思考中更晚者
+     * 写成 {type:'assistant'} 行，让「最终答复」成为消息流里的显式形态（持久化后
+     * 跨引擎续接 transcript 也依赖它标记总结）；但若更晚的叙述之后还有工具调用
+     * （模型最后一个动作是 tool_use、没有总结），则不提升——那句只是中间叙述。
      */
-    private lastOutputs = new Map<string, { plain: string; thinking: string; seq: number; plainSeq: number; thinkingSeq: number }>();
+    private lastOutputs = new Map<string, { plain: string; thinking: string; seq: number; plainSeq: number; thinkingSeq: number; toolSeq: number }>();
     /**
      * 正在运行的执行（单个执行同时只允许一个 execute 循环）。
      * 重复 start / 客户端重放 / 中断续跑重入会把同一执行跑成多个并发循环：
@@ -380,7 +382,7 @@ export class AgentCoordinator {
         };
         // 最终答复追踪：同一执行的多次 runBridge（多轮对话/子任务）各自覆盖，
         // 终态时只保留最后一轮的输出（appendFinalAssistantLog 消费后清除）
-        const track = {plain: '', thinking: '', seq: 0, plainSeq: 0, thinkingSeq: 0};
+        const track = {plain: '', thinking: '', seq: 0, plainSeq: 0, thinkingSeq: 0, toolSeq: 0};
         this.lastOutputs.set(executionId, track);
         return (data: string, meta?: Record<string, unknown>) => {
             if (data && meta?.type !== 'tool_result' && meta?.type !== 'thinking') {
@@ -453,6 +455,9 @@ export class AgentCoordinator {
                     break;
                 }
                 case 'tool_use': {
+                    // 工具调用计入序号：终态判定「最后一段叙述之后是否还有工具动作」
+                    track.seq++;
+                    track.toolSeq = track.seq;
                     const toolInput = meta.toolInput as Record<string, unknown> | undefined;
                     // 登记未闭合的工具调用（轮末兜底闭合用）
                     const openId = typeof meta.toolUseId === 'string' ? meta.toolUseId : '';
@@ -473,6 +478,8 @@ export class AgentCoordinator {
                     break;
                 }
                 case 'tool_result': {
+                    track.seq++;
+                    track.toolSeq = track.seq;
                     // 工具结果内容（data）截断后进日志流，同时照旧写 stepLog 供历史详情查看
                     const content = data && data.length > 2000 ? `${data.slice(0, 2000)}…` : (data || '');
                     const closedId = typeof meta.toolUseId === 'string' ? meta.toolUseId : '';
@@ -493,24 +500,27 @@ export class AgentCoordinator {
     }
 
     /**
-     * 执行终态把走 thinking 通道的最终答复提升为显式 {type:'assistant'} 日志行。
+     * 执行终态把最后一段叙述提升为显式 {type:'assistant'} 日志行（最终答复的显式标记）。
      *
-     * 背景：思考模型偶发把汇总说在 reasoning 里、正文通道为空——刷新/切页后执行日志里
-     * 只剩一条收起的 Think 行，用户以为汇总丢了。此方法在终态把这段思考内容提升为
-     * assistant 行，前端渲染为独立的「答复」消息，持久化后刷新也可见。
+     * 背景：模型的汇总/答复走 text 或 thinking 通道。thinking 通道的汇总刷新/切页后只剩一条
+     * 收起的 Think 行；text 通道的汇总则是日志流里一条普通 output 行——两者都不以「答复」的
+     * 显式姿态存在，用户以为汇总丢了。此方法在终态把最后一段叙述（正文/思考中更晚者）写成
+     * assistant 行，前端渲染为末尾独立的「答复」总结（与重复 output 的去重在前端解析器原位替换；
+     * transcript / 记忆提炼读取时同样去重）。
      *
-     * **正文通道的答复不提升**：它已经在流式期间作为最后一条纯文本 output 行写入并广播
-     * （最新输出组默认展开、持久化可见），终态再写一条就是逐字节重复——白占持久化体积，
-     * 且 buildTranscript 取尾部、记忆提炼读尾部，重复的答复行会双份挤占回喂给模型的上下文。
-     * 旧版无条件提升导致看板出现两个一模一样的「输出」「答复」块（用户反馈），已改。
+     * 不提升的情况：更晚的叙述之后还有工具调用（模型最后一个动作是 tool_use，没有给总结，
+     * 典型为 pi 引擎的 turn 在工具调用后结束）——那句只是中间叙述，提升成「答复」会误导。
      */
     private async appendFinalAssistantLog(executionId: string): Promise<void> {
         const track = this.lastOutputs.get(executionId);
         if (!track) return;
         this.lastOutputs.delete(executionId);
-        // 只有 thinking 是最后一段叙述（正文为空或更早）时才需要提升
-        if (track.plainSeq >= track.thinkingSeq) return;
-        const text = track.thinking.trim();
+        // 取正文段与思考段中更晚出现者（pi 的 flush 顺序是 thinking 先、正文后）
+        const finalText = track.plainSeq >= track.thinkingSeq ? track.plain : track.thinking;
+        const finalSeq = Math.max(track.plainSeq, track.thinkingSeq);
+        // 最后一段叙述之后还有工具动作 → 没有总结，不提升
+        if (finalSeq < track.toolSeq) return;
+        const text = finalText.trim();
         if (!text) return;
         const content = text.length > 16000 ? `${text.slice(0, 16000)}…` : text;
         const line = JSON.stringify({type: 'assistant', content});
@@ -1043,7 +1053,7 @@ export class AgentCoordinator {
             return 'aborted';
         } else if (result.exitCode === 0) {
             await this.finalizeSteps(executionId, 'completed');
-            // 最终答复显性化：答复若走 thinking 通道（正文为空），提升为 assistant 行（正文通道已是 output 行，不重复）
+            // 最终答复显性化：最后一段叙述（正文/思考中更晚者）写成 assistant 行；其后还有工具动作则不写
             await this.appendFinalAssistantLog(executionId);
             await this.store.updateStatus(executionId, 'completed');
             this.broadcastStatus(executionId, 'completed');

@@ -235,13 +235,29 @@ export function countToolErrors(logs: string[]): number {
 /**
  * 裁剪日志素材：优先保留尾部（结论与最终错误在尾部），超长时头部只留摘要行。
  * 控制单次 light 调用的输入体积，避免记忆提炼本身变成成本大头。
+ * 终态提升的 {type:'assistant'} 行是对紧邻其前正文 output 的重复标记，先去掉（尾部加权下
+ * 重复会把答案双份塞进 prompt）。
  */
 export function trimLogsForDistill(logs: string[], maxChars = MAX_LOG_CHARS): string {
-    const joined = logs.join('\n');
+    const joined = dropAssistantEcho(logs).join('\n');
     if (joined.length <= maxChars) return joined;
     const tail = joined.slice(-Math.floor(maxChars * 0.8));
     const head = joined.slice(0, Math.floor(maxChars * 0.2));
     return `${head}\n…（中间省略 ${joined.length - head.length - tail.length} 字符）…\n${tail}`;
+}
+
+/** 去掉与紧邻前一行内容相同的 assistant 标记行（服务端终态提升的答复是对最后一条 output 的重复） */
+function dropAssistantEcho(logs: string[]): string[] {
+    return logs.filter((line, i) => {
+        if (i === 0) return true;
+        try {
+            const parsed = JSON.parse(line) as {type?: string; content?: unknown};
+            if (parsed?.type === 'assistant' && typeof parsed.content === 'string') {
+                return parsed.content.trim() !== logs[i - 1].trim();
+            }
+        } catch { /* 非 JSON 行原样保留 */ }
+        return true;
+    });
 }
 
 /**

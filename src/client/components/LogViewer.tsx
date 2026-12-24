@@ -4,9 +4,12 @@
  *
  *   展示逻辑：
  *     1. 所有消息按时间顺序渲染，不做分区隔离
- *     2. 连续的 output 消息按 15 条一组折叠展示（最新组始终展开；工具栏可「展开全部输出」）
- *     3. user / assistant / error / warning 始终可见，内联渲染（assistant = 最终答复，
- *        服务端在执行终态写入，刷新后仍以「答复」形态存在）
+ *     2. 对话型日志（Agent 执行：含 user / assistant）按**轮次块**渲染：用户消息 →
+ *        执行过程（一个总折叠，展开时输出/工具/思考按序平铺，不再按 15 条分组收起）→
+ *        最终答复（始终可见）。过程块默认：答复出现前展开、出现后收起，手动开合按轮次记忆。
+ *        详见 utils/log-turns.ts（分段逻辑）。
+ *     3. 非对话型日志（计划 / 执行页）平铺：连续 output 每 15 条一组折叠（最新组始终展开；
+ *        工具栏可「展开全部输出」）
  *     4. thinking 渲染为 Think 折叠行、tool 渲染为分类工具行（图标/摘要/可展开 IN-OUT，
  *        对齐 DeepSeek Harness 的消息流设计）；未配对的旧 tool_use / tool_result 行不展示
  *
@@ -17,19 +20,18 @@
  *   点击定位、滚动联动高亮、悬停预览（详见 MessageJumpBar）
  */
 
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Copy, Check, Trash2, Terminal, ChevronDown, ChevronUp, ArrowDown} from 'lucide-react';
+import {useCallback, useEffect, useMemo, useRef, useState, type Key} from 'react';
+import {Copy, Check, Trash2, Terminal, ChevronDown, ChevronUp, ArrowDown, Layers} from 'lucide-react';
 import {cn} from '../lib/utils';
 import {LogMessage, type LogMessageData} from './LogMessage';
 import {MessageJumpBar, type JumpAnchor} from './MessageJumpBar';
 import {useStickToBottom} from '../hooks/useStickToBottom';
+import {buildTurnBlocks, isConversational, summarizeProcess, type LogSegment, type TurnBlock} from '../utils/log-turns';
 
 const OUTPUT_PER_GROUP = 15;
 
-// ── 渲染段：单条消息 ｜ 输出组 ──
-type Segment =
-    | { type: 'single'; message: LogMessageData; index: number }
-    | { type: 'outputGroup'; messages: LogMessageData[]; start: number };
+// ── 渲染段：单条消息 ｜ 输出组 ──（与 utils/log-turns 的 LogSegment 同构）
+type Segment = LogSegment;
 
 // ── Props ──
 interface LogViewerProps {
@@ -228,6 +230,33 @@ export function LogViewer({
         }
     };
 
+    // ── 对话型日志（Agent 执行）：按轮次块渲染 ——
+    // 用户消息 → 执行过程（一个总折叠）→ 最终答复。过程块默认：答复出现前展开（看直播），
+    // 答复出现后收起（总结一眼可见）；用户手动开合后以手动为准（按轮次 key 记忆）。
+    const turns = useMemo<TurnBlock[] | null>(
+        () => (isConversational(segments) ? buildTurnBlocks(segments) : null),
+        [segments],
+    );
+    /** 轮次过程块的手动展开覆盖：key → 是否展开；缺省 = 该轮尚无答复 */
+    const [processOverride, setProcessOverride] = useState<Map<number, boolean>>(new Map());
+    // 默认：有答复收起（总结一眼可见）；无答复 → 进行中展开（看直播）、已结束收起（头部标注未给总结）
+    const defaultProcessOpen = (turn: TurnBlock): boolean => (turn.answer ? false : isStreaming);
+    const isProcessOpen = (turn: TurnBlock): boolean =>
+        processOverride.has(turn.key) ? processOverride.get(turn.key) === true : defaultProcessOpen(turn);
+    const toggleProcess = (turn: TurnBlock) =>
+        setProcessOverride((prev) => {
+            const next = new Map(prev);
+            next.set(turn.key, !isProcessOpen(turn));
+            return next;
+        });
+    const allProcessesOpen = !!turns && turns.filter((t) => t.process.length > 0).every((t) => isProcessOpen(t));
+    /** 工具栏：全部展开 / 全部收起所有轮次的过程块 */
+    const toggleAllProcesses = () => {
+        if (!turns) return;
+        const target = !allProcessesOpen;
+        setProcessOverride(new Map(turns.filter((t) => t.process.length > 0).map((t) => [t.key, target] as const)));
+    };
+
     // ── 复制全部 ──
     const handleCopyAll = async () => {
         try {
@@ -240,6 +269,77 @@ export function LogViewer({
 
     // ── 统计 ──
     const hasContent = messages.length > 0;
+
+    /**
+     * 渲染一个段：单条消息（用户消息带跳转锚点 / 高亮）或输出组。
+     * forceOpen：输出组不出组头、全部平铺——过程块内部与轮次尾部用它（外层已是总折叠 / 常驻区）；
+     * 平铺模式传 si 做组 key，走「只展开最新组」逻辑。
+     */
+    const renderSegment = (seg: Segment, key: Key, forceOpen: boolean) => {
+        if (seg.type === 'single') {
+            // 用户消息包一层锚点容器，供快速跳转栏定位
+            // （key/锚点索引与原始数组下标同源，消息无业务 id）。
+            // 悬停跳转栏节点或点击跳转后，目标消息高亮预览/闪烁确认
+            const anchorIndex = seg.message.kind === 'user' ? seg.index : undefined;
+            const isAnchorHighlighted =
+                anchorIndex !== undefined &&
+                (hoveredAnchor === anchorIndex || flashAnchor === anchorIndex);
+            return (
+                <div
+                    key={key}
+                    data-jump-anchor={anchorIndex}
+                    className={cn(
+                        'rounded-xl transition-all',
+                        isAnchorHighlighted &&
+                            'ring-2 ring-blue-500/70 ring-offset-2 ring-offset-background',
+                    )}
+                >
+                    <LogMessage message={seg.message}/>
+                </div>
+            );
+        }
+        if (forceOpen) {
+            return (
+                <div key={key} className="space-y-1.5">
+                    {seg.messages.map((msg, mi) => (
+                        <LogMessage key={mi} message={msg}/>
+                    ))}
+                </div>
+            );
+        }
+        // 平铺模式的输出组（可折叠）
+        const si = key as number;
+        const isOpen = expandedGroups.has(si);
+        const groupLabel = seg.messages.length === 1
+            ? `输出 ${seg.start + 1}`
+            : `输出 ${seg.start + 1}-${seg.start + seg.messages.length}`;
+        return (
+            <div key={key}>
+                <button
+                    onClick={() => toggleGroup(si)}
+                    className={cn(
+                        'w-full py-1 px-2.5 rounded text-[10px] font-medium transition-colors flex items-center justify-between',
+                        isOpen
+                            ? 'bg-blue-500/10 border border-blue-500/20 text-blue-400'
+                            : 'bg-muted/30 border border-border/50 text-muted-foreground hover:bg-muted/50',
+                    )}
+                >
+                    <span className="flex items-center gap-1.5">
+                        {isOpen ? <ChevronUp className="h-3 w-3"/> : <ChevronDown className="h-3 w-3"/>}
+                        {groupLabel}
+                    </span>
+                    <span className="opacity-60">{seg.messages.length} 条</span>
+                </button>
+                {isOpen && (
+                    <div className="space-y-2 mt-1.5">
+                        {seg.messages.map((msg, mi) => (
+                            <LogMessage key={mi} message={msg}/>
+                        ))}
+                    </div>
+                )}
+            </div>
+        );
+    };
 
     return (
         <div
@@ -262,7 +362,15 @@ export function LogViewer({
                 )}
                 <span className="text-[10px] text-muted-foreground">{messages.length} 条</span>
                 <div className="ml-auto flex items-center gap-1">
-                    {outputGroupIndices.length > 0 && (
+                    {turns ? (
+                        // 对话型：过程块的总开关（全部展开 / 全部收起）
+                        <button onClick={toggleAllProcesses}
+                                className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+                                title={allProcessesOpen ? '收起所有轮次的执行过程，只看答复' : '展开所有轮次的执行过程'}>
+                            {allProcessesOpen ? <ChevronUp className="h-3 w-3"/> : <ChevronDown className="h-3 w-3"/>}
+                            {allProcessesOpen ? '收起过程' : '展开过程'}
+                        </button>
+                    ) : outputGroupIndices.length > 0 ? (
                         <button onClick={toggleExpandAll}
                                 className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
                                 title={expandAllRef.current ? '恢复只展开最新输出组' : '展开全部输出组（历史叙述可能被工具行切碎成多组）'}>
@@ -271,7 +379,7 @@ export function LogViewer({
                                 : <ChevronDown className="h-3 w-3"/>}
                             {expandAllRef.current ? '收起输出' : '展开全部输出'}
                         </button>
-                    )}
+                    ) : null}
                     <button onClick={handleCopyAll}
                             className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground transition-colors">
                         {copiedAll ? <Check className="h-3 w-3 text-emerald-500"/> : <Copy className="h-3 w-3"/>}
@@ -300,62 +408,62 @@ export function LogViewer({
                     <div className="text-muted-foreground text-center py-8 text-xs">{emptyText}</div>
                 ) : (
                     <div className="space-y-1.5">
-                        {segments.map((seg, si) => {
-                            if (seg.type === 'single') {
-                                // 用户消息包一层锚点容器，供快速跳转栏定位
-                                // （key/锚点索引与原始数组下标同源，消息无业务 id）。
-                                // 悬停跳转栏节点或点击跳转后，目标消息高亮预览/闪烁确认
-                                const anchorIndex = seg.message.kind === 'user' ? seg.index : undefined;
-                                const isAnchorHighlighted =
-                                    anchorIndex !== undefined &&
-                                    (hoveredAnchor === anchorIndex || flashAnchor === anchorIndex);
-                                return (
-                                    <div
-                                        key={`msg-${seg.index}`}
-                                        data-jump-anchor={anchorIndex}
-                                        className={cn(
-                                            'rounded-xl transition-all',
-                                            isAnchorHighlighted &&
-                                                'ring-2 ring-blue-500/70 ring-offset-2 ring-offset-background',
-                                        )}
-                                    >
-                                        <LogMessage message={seg.message}/>
-                                    </div>
-                                );
-                            }
-                            // 输出组
-                            const isOpen = expandedGroups.has(si);
-                            const groupLabel = seg.messages.length === 1
-                                ? `输出 ${seg.start + 1}`
-                                : `输出 ${seg.start + 1}-${seg.start + seg.messages.length}`;
-                            return (
-                                <div key={`out-${si}`}>
-                                    <button
-                                        onClick={() => toggleGroup(si)}
-                                        className={cn(
-                                            'w-full py-1 px-2.5 rounded text-[10px] font-medium transition-colors flex items-center justify-between',
-                                            isOpen
-                                                ? 'bg-blue-500/10 border border-blue-500/20 text-blue-400'
-                                                : 'bg-muted/30 border border-border/50 text-muted-foreground hover:bg-muted/50',
-                                        )}
-                                    >
-                                        <span className="flex items-center gap-1.5">
-                                            {isOpen ? <ChevronUp className="h-3 w-3"/> :
-                                                <ChevronDown className="h-3 w-3"/>}
-                                            {groupLabel}
-                                        </span>
-                                        <span className="opacity-60">{seg.messages.length} 条</span>
-                                    </button>
-                                    {isOpen && (
-                                        <div className="space-y-2 mt-1.5">
-                                            {seg.messages.map((msg, mi) => (
-                                                <LogMessage key={`out-${si}-${mi}`} message={msg}/>
-                                            ))}
+                        {turns ? (
+                            // ══ 对话型（Agent 执行）：轮次块 ══
+                            turns.map((turn) => (
+                                <div key={`turn-${turn.key}`} className="space-y-1.5">
+                                    {turn.user && renderSegment(turn.user, `msg-${turn.user.index}`, false)}
+                                    {turn.process.length > 0 && (() => {
+                                        const open = isProcessOpen(turn);
+                                        const stats = summarizeProcess(turn.process);
+                                        const parts = [
+                                            stats.tools > 0 ? `工具 ${stats.tools}` : null,
+                                            stats.outputs > 0 ? `输出 ${stats.outputs}` : null,
+                                            stats.thinking > 0 ? `思考 ${stats.thinking}` : null,
+                                        ].filter(Boolean);
+                                        return (
+                                            <div className={cn(
+                                                'rounded-xl border transition-colors',
+                                                open ? 'border-border/60 bg-muted/20' : 'border-border/40 bg-muted/10 hover:bg-muted/30',
+                                            )}>
+                                                {/* 过程块头部：一个总开关（展开看全部过程，收起只看答复） */}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => toggleProcess(turn)}
+                                                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+                                                >
+                                                    {open ? <ChevronUp className="h-3.5 w-3.5 shrink-0"/> : <ChevronDown className="h-3.5 w-3.5 shrink-0"/>}
+                                                    <Layers className="h-3.5 w-3.5 shrink-0"/>
+                                                    <span className="font-medium">执行过程</span>
+                                                    {parts.length > 0 && (
+                                                        <span className="text-[10px] opacity-70">· {parts.join(' · ')}</span>
+                                                    )}
+                                                    {!turn.answer && (
+                                                        <span className="ml-auto text-[10px] text-muted-foreground/80">
+                                                            {isStreaming ? <span className="text-emerald-500/90">进行中</span> : '模型未给出总结答复'}
+                                                        </span>
+                                                    )}
+                                                </button>
+                                                {open && (
+                                                    <div className="space-y-1.5 px-2 pb-2">
+                                                        {turn.process.map((seg, pi) => renderSegment(seg, `p-${turn.key}-${pi}`, true))}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })()}
+                                    {turn.answer && (
+                                        <div key={`msg-answer-${turn.key}`}>
+                                            <LogMessage message={turn.answer}/>
                                         </div>
                                     )}
+                                    {turn.tail.map((seg, ti) => renderSegment(seg, `t-${turn.key}-${ti}`, true))}
                                 </div>
-                            );
-                        })}
+                            ))
+                        ) : (
+                            // ══ 非对话型（计划 / 执行页）：平铺，输出组按 15 条折叠 ══
+                            segments.map((seg, si) => renderSegment(seg, si, false))
+                        )}
                     </div>
                 )}
             </div>

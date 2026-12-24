@@ -202,6 +202,13 @@ describe('countToolErrors / trimLogsForDistill', () => {
         expect(out.startsWith('line 0')).toBe(true);
         expect(out.trimEnd().endsWith('line 199 ' + 'x'.repeat(50))).toBe(true);
     });
+
+    it('终态提升的 assistant 标记行与前一行 output 重复 → 去掉（答案不双份进 prompt）', () => {
+        const out = trimLogsForDistill(['分析', '已修复并编译通过', JSON.stringify({type: 'assistant', content: '已修复并编译通过'})]);
+        expect(out).toBe('分析\n已修复并编译通过');
+        // 内容不同（答复走 thinking 通道）则保留
+        expect(trimLogsForDistill(['中间', JSON.stringify({type: 'assistant', content: '总结'})])).toBe('中间\n{"type":"assistant","content":"总结"}');
+    });
 });
 
 describe('buildDistillPrompt', () => {

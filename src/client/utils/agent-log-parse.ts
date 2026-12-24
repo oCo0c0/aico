@@ -155,20 +155,26 @@ export function createLogParser() {
     };
 
     /**
-     * assistant 行是否与紧邻前一条 output 消息重复。
-     *
-     * 服务端终态曾无条件把最后一段正文再写一条 {type:'assistant'} 行，与紧邻其前的纯文本
-     * output 行内容相同——看板显示两个一模一样的「输出」「答复」块。服务端已改为仅在答复走
-     * thinking 通道（正文为空）时才提升；此处是展示层对**历史已持久化**重复行的兜底去重。
-     * 只比对「紧邻前一条」且要求内容相同（首尾空白差异不计，服务端两处 trim 策略不同），
-     * 答复走 reasoning 通道时前一条是 thinking 行，不受影响。
-     * 注意只「不追加」不「回删」：不移动已有消息下标，工具行配对索引（openById 等）不受影响。
+     * 服务端在执行终态把最后一段正文提升为 {type:'assistant'} 行（最终答复的显式标记，
+     * 持久化/跨引擎续接都依赖它），它与紧邻其前的纯文本 output 行内容相同——看板会显示
+     * 两个一模一样的「输出」「答复」块。此处把那条 output **原位替换**为答复：答复保留在末尾
+     * 作为总结，重复的 output 消失。
+     * 只匹配「紧邻前一条」且内容相同（首尾空白差异不计，服务端两处 trim 策略不同；
+     * 答复超 16000 被截断时按前缀匹配）。答复走 reasoning 通道时前一条是 thinking 行，
+     * 不匹配、照常追加。
+     * 注意是「原位替换」不是「回删」：不移动已有消息下标，工具行配对索引（openById 等）不受影响；
+     * 换新对象引用以驱动下游 React.memo 重渲染。
      */
-    const isDuplicateOfLastOutput = (assistantContent: string): boolean => {
+    const replaceLastOutputIfEcho = (parsed: {content: string}, base: {timestamp?: string; stepIndex?: number}): boolean => {
         const last = messages[messages.length - 1];
-        return !!last && last.kind === 'output'
-            && last.content.trim() !== ''
-            && last.content.trim() === assistantContent.trim();
+        if (!last || last.kind !== 'output') return false;
+        const a = parsed.content.trim();
+        const b = last.content.trim();
+        if (!a || !b) return false;
+        const same = a === b || (a.endsWith('…') && b.startsWith(a.slice(0, -1)));
+        if (!same) return false;
+        messages[messages.length - 1] = {kind: 'assistant', content: parsed.content, ...base};
+        return true;
     };
 
     const parseFrom = (contents: string[], metas: Array<LogLineInput | undefined>, from: number): LogMessageData[] => {
@@ -212,8 +218,8 @@ export function createLogParser() {
                     }
                 }
                 // 未知 id 的结果行丢弃（多为历史/重放），避免污染其它工具行
-            } else if (parsed.kind === 'assistant' && isDuplicateOfLastOutput(parsed.content)) {
-                // 与紧邻前一条 output 逐字相同的答复行不追加（见 isDuplicateOfLastOutput）
+            } else if (parsed.kind === 'assistant' && replaceLastOutputIfEcho(parsed, base)) {
+                // 与紧邻前一条 output 逐字相同的答复行：原位替换该 output（见 replaceLastOutputIfEcho）
             } else {
                 messages.push({kind: parsed.kind, content: parsed.content, ...base});
             }

@@ -49,4 +49,25 @@ describe('buildTranscript', () => {
         const logs = [JSON.stringify({type: 'user', content: '   '}), '   '];
         expect(buildTranscript(logs)).toBe('');
     });
+
+    it('终态提升的 assistant 行与紧邻其前的正文 output 重复 → 只保留一份（不双份挤占尾部预算）', () => {
+        const answer = '已改为 LIKE 语义，编译通过。';
+        const logs = [
+            '先分析一下',
+            JSON.stringify({type: 'tool_use', toolName: 'Edit'}),
+            answer, // 流式期间写入的纯文本 output 行
+            JSON.stringify({type: 'assistant', content: answer}), // 终态提升的答复标记行
+        ];
+        const out = buildTranscript(logs);
+        expect(out.split(answer).length - 1).toBe(1);
+        expect(out).toBe(`助手：先分析一下\n\n（工具调用：Edit）\n\n助手：${answer}`);
+    });
+
+    it('assistant 行与前一行的内容不同（答复走 thinking 通道）→ 照常保留', () => {
+        const out = buildTranscript([
+            '中间叙述',
+            JSON.stringify({type: 'assistant', content: '最终总结'}),
+        ]);
+        expect(out).toBe('助手：中间叙述\n\n助手：最终总结');
+    });
 });

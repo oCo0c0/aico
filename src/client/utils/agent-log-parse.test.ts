@@ -24,13 +24,13 @@ describe('parseLine：assistant 最终答复', () => {
     });
 });
 
-describe('parseLine：assistant 与前一条 output 重复时去重', () => {
-    // 背景：服务端终态曾无条件把最后一段正文再写一条 {type:'assistant'} 行，与紧邻其前的
-    // 纯文本 output 行逐字节相同（看板显示两个一模一样的「输出」「答复」块）。服务端已改为
-    // 仅在答复走 thinking 通道时才提升；此处是展示层对**历史已持久化**重复行的兜底去重。
+describe('parseLine：assistant 与前一条 output 重复时原位替换', () => {
+    // 服务端终态把最后一段正文提升为 {type:'assistant'}（最终答复的显式标记），与紧邻其前的
+    // 纯文本 output 行逐字相同（看板曾显示两个一模一样的「输出」「答复」块）。解析器把那条
+    // output 原位替换为答复：答复保留在末尾作总结，重复消失，不动已有下标。
     const ANSWER = '已改为 LIKE 语义，编译通过。\n\n## 修正内容\n\n- TbBankAccountMapper.xml';
 
-    it('紧邻前一条 output 内容相同（首尾空白差异不计）→ 不追加 assistant', () => {
+    it('紧邻前一条 output 内容相同（首尾空白差异不计）→ 该 output 原位变为 assistant，总数不变', () => {
         const msgs = toLogMessages([
             '开始分析',
             JSON.stringify({type: 'tool_use', toolName: 'Edit'}),
@@ -38,11 +38,20 @@ describe('parseLine：assistant 与前一条 output 重复时去重', () => {
             `  ${ANSWER}  `, // 服务端写 output 用原文，写 assistant 用 trim 后文本
             JSON.stringify({type: 'assistant', content: ANSWER}),
         ]);
-        expect(msgs.map(m => m.kind)).toEqual(['output', 'tool', 'output']);
-        expect(msgs[2].content.trim()).toBe(ANSWER);
+        expect(msgs.map(m => m.kind)).toEqual(['output', 'tool', 'assistant']);
+        expect(msgs[2].content).toBe(ANSWER);
     });
 
-    it('前一条 output 内容不同 → assistant 保留（不是重复）', () => {
+    it('答复超长被服务端截断（16000+…）→ 按前缀匹配同样替换', () => {
+        const long = 'x'.repeat(20000);
+        const msgs = toLogMessages([
+            long,
+            JSON.stringify({type: 'assistant', content: `${'x'.repeat(16000)}…`}),
+        ]);
+        expect(msgs.map(m => m.kind)).toEqual(['assistant']);
+    });
+
+    it('前一条 output 内容不同 → assistant 照常追加（不是重复）', () => {
         const msgs = toLogMessages([
             '中间叙述一段',
             JSON.stringify({type: 'assistant', content: '最终答复与中间叙述不同'}),
@@ -50,7 +59,7 @@ describe('parseLine：assistant 与前一条 output 重复时去重', () => {
         expect(msgs.map(m => m.kind)).toEqual(['output', 'assistant']);
     });
 
-    it('前一条是 thinking（答复走 reasoning 通道，服务端仍会提升）→ assistant 保留', () => {
+    it('前一条是 thinking（答复走 reasoning 通道）→ 照常追加', () => {
         const msgs = toLogMessages([
             JSON.stringify({type: 'thinking', content: '汇总说在思考里'}),
             JSON.stringify({type: 'assistant', content: '汇总说在思考里'}),
@@ -58,13 +67,14 @@ describe('parseLine：assistant 与前一条 output 重复时去重', () => {
         expect(msgs.map(m => m.kind)).toEqual(['thinking', 'assistant']);
     });
 
-    it('增量流式路径（createLogParser）同样去重：先喂到 output，再追加 assistant 行', () => {
+    it('增量流式路径（createLogParser）同样替换：先喂到 output，再追加 assistant 行，历史对象引用稳定', () => {
         const parser = createLogParser();
         const before = parser.feed(['开始', ANSWER]);
         expect(before.map(m => m.kind)).toEqual(['output', 'output']);
         const after = parser.feed(['开始', ANSWER, JSON.stringify({type: 'assistant', content: ANSWER})]);
-        expect(after).toHaveLength(2);
-        expect(after.map(m => m.kind)).toEqual(['output', 'output']);
+        expect(after.map(m => m.kind)).toEqual(['output', 'assistant']);
+        expect(after[0]).toBe(before[0]); // 未变消息身份复用（React.memo 依赖）
+        expect(after[1]).not.toBe(before[1]); // 被替换的消息换新引用
     });
 });
 
