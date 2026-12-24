@@ -1173,6 +1173,7 @@ export default function AgentExecutionPage() {
                                 emptyText={isRunning ? 'Agent正在执行...' : '等待执行...'}
                                 onClear={() => activeId && setAgentExecutionLogs(activeId, [])}
                                 showJumpBar
+                                turnLayout
                             />
                         </div>
                     )}

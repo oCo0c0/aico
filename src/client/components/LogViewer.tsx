@@ -4,9 +4,10 @@
  *
  *   展示逻辑：
  *     1. 所有消息按时间顺序渲染，不做分区隔离
- *     2. 对话型日志（Agent 执行：含 user / assistant）按**轮次块**渲染：用户消息 →
- *        执行过程（一个总折叠，展开时输出/工具/思考按序平铺，不再按 15 条分组收起）→
- *        最终答复（始终可见）。过程块默认：答复出现前展开、出现后收起，手动开合按轮次记忆。
+ *     2. 对话型日志（Agent 执行页 turnLayout 显式开启；其他页面含 user / assistant 时自动）按**轮次块**渲染：
+ *        用户消息 → 执行过程（一个总折叠，展开时输出/工具/思考按序平铺，不再按 15 条分组收起）→
+ *        最终答复（始终可见）。过程块**默认一律展开**（直播实时可见、重新打开直接可读），
+ *        折叠只在用户手动点时发生（按轮次 / 工具栏全收），手动状态按轮次 key 记忆。
  *        详见 utils/log-turns.ts（分段逻辑）。
  *     3. 非对话型日志（计划 / 执行页）平铺：连续 output 每 15 条一组折叠（最新组始终展开；
  *        工具栏可「展开全部输出」）
@@ -45,6 +46,12 @@ interface LogViewerProps {
     showJumpBar?: boolean;
     /** 日志滚动区底部内边距（px）：输入框悬浮在日志区上方时，让最后一条消息能滚出悬浮层遮挡 */
     bottomInset?: number;
+    /**
+     * 强制按轮次块布局（Agent 执行页）。不依赖「含 user/assistant 行」的自动判定：
+     * 新执行的第一轮日志里没有 user 行（初始任务不记为用户消息），自动判定在直播期间
+     * 会退回平铺模式，「执行过程」块直到终态写入 assistant 行才出现。
+     */
+    turnLayout?: boolean;
 }
 
 export function LogViewer({
@@ -56,6 +63,7 @@ export function LogViewer({
                               className,
                               showJumpBar = false,
                               bottomInset = 0,
+                              turnLayout = false,
                           }: LogViewerProps) {
     const [copiedAll, setCopiedAll] = useState(false);
 
@@ -230,19 +238,19 @@ export function LogViewer({
         }
     };
 
-    // ── 对话型日志（Agent 执行）：按轮次块渲染 ——
-    // 用户消息 → 执行过程（一个总折叠）→ 最终答复。过程块默认：答复出现前展开（看直播），
-    // 答复出现后收起（总结一眼可见）；用户手动开合后以手动为准（按轮次 key 记忆）。
+    // ── 对话型日志（Agent 执行）：按轮次块渲染 ──
+    // 用户消息 → 执行过程（一个总折叠）→ 最终答复。turnLayout 显式开启（Agent 执行页）；
+    // 未显式指定时按「含 user/assistant 行」自动判定（兼容其他页面）。
+    // 过程块**默认一律展开**（内容永远不自己消失）：直播时实时可见，重新打开也能直接读到过程；
+    // 折叠只在用户手动点（按轮次 / 工具栏全收）时发生，手动状态按轮次 key 记忆。
     const turns = useMemo<TurnBlock[] | null>(
-        () => (isConversational(segments) ? buildTurnBlocks(segments) : null),
-        [segments],
+        () => ((turnLayout || isConversational(segments)) ? buildTurnBlocks(segments) : null),
+        [segments, turnLayout],
     );
-    /** 轮次过程块的手动展开覆盖：key → 是否展开；缺省 = 该轮尚无答复 */
+    /** 轮次过程块的手动折叠覆盖：key → 是否展开；缺省展开 */
     const [processOverride, setProcessOverride] = useState<Map<number, boolean>>(new Map());
-    // 默认：有答复收起（总结一眼可见）；无答复 → 进行中展开（看直播）、已结束收起（头部标注未给总结）
-    const defaultProcessOpen = (turn: TurnBlock): boolean => (turn.answer ? false : isStreaming);
     const isProcessOpen = (turn: TurnBlock): boolean =>
-        processOverride.has(turn.key) ? processOverride.get(turn.key) === true : defaultProcessOpen(turn);
+        processOverride.has(turn.key) ? processOverride.get(turn.key) === true : true;
     const toggleProcess = (turn: TurnBlock) =>
         setProcessOverride((prev) => {
             const next = new Map(prev);
